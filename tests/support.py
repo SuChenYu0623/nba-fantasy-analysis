@@ -92,3 +92,7 @@ def load_fixtures(conn, scoreboards=(), summaries=(), rosters=(), injuries=(), n
         insert_snapshot(conn, "espn_injuries", f"fixture://{name}", fixture_json(name))
     for name in news:
         insert_snapshot(conn, "espn_news", f"fixture://{name}", fixture_json(name))
+
+
+def truncate_projection(conn) -> None:
+    conn.execute("TRUNCATE projection.player_projection, projection.player_value")
