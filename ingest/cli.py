@@ -1,5 +1,6 @@
 import subprocess
 from collections.abc import Callable
+from pathlib import Path
 
 import psycopg
 import typer
@@ -14,6 +15,8 @@ from ingest.espn import EspnClient
 from ingest.load import finish_run, start_run
 from ingest.pipeline import RunStats
 
+ALEMBIC_INI = Path(__file__).resolve().parent.parent / "alembic.ini"
+
 app = typer.Typer(no_args_is_help=True, help="NBA fantasy 資料倉儲")
 db_app = typer.Typer(help="資料庫 migration")
 app.add_typer(db_app, name="db")
@@ -22,7 +25,7 @@ app.add_typer(db_app, name="db")
 @db_app.command("up")
 def db_up() -> None:
     """執行 alembic upgrade head。"""
-    alembic_command.upgrade(Config("alembic.ini"), "head")
+    alembic_command.upgrade(Config(str(ALEMBIC_INI)), "head")
 
 
 @app.command()

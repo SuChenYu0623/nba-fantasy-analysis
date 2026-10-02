@@ -3,6 +3,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 
+from ingest.cli import ALEMBIC_INI
 from ingest.config import load_settings
 from tests.support import truncate_raw
 
@@ -20,7 +21,7 @@ def test_db(settings):
         ).fetchone()
         if not exists:
             admin.execute(f'CREATE DATABASE "{settings.pg_test_db}"')
-    cfg = Config("alembic.ini")
+    cfg = Config(str(ALEMBIC_INI))
     cfg.set_main_option("sqlalchemy.url", settings.sqlalchemy_url(settings.pg_test_db))
     command.upgrade(cfg, "head")
     return settings.pg_test_db

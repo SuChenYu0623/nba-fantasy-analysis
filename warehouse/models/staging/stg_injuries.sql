@@ -32,4 +32,4 @@ parsed as (
 select distinct on (snapshot_date, player_id) *
 from parsed
 where player_id is not null
-order by snapshot_date, player_id, espn_updated_at desc
+order by snapshot_date, player_id, espn_updated_at desc nulls last

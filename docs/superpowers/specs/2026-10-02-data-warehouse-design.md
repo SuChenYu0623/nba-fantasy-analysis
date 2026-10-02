@@ -94,15 +94,25 @@ nba-fantasy-analysis/
 ├── docker-compose.yml        # postgres:17，port 55432，具名 volume nba_pg_data
 ├── .env.example              # PG 連線資訊範本（.env 不 commit）
 ├── pyproject.toml            # Python 3.12；httpx、psycopg、alembic、dbt-postgres
+├── alembic.ini               # script_location = %(here)s/migrations
 ├── migrations/               # Alembic：只管 raw schema
 ├── ingest/                   # Python：抓 ESPN → 寫入 raw
+│   ├── config.py             #   讀 .env 的連線設定
 │   ├── espn.py               #   ESPN API client（限速、重試）
-│   ├── load.py               #   寫入 raw 表（雜湊去重）
+│   ├── load.py               #   寫入 raw 表（雜湊去重）、raw 查詢
+│   ├── pipeline.py           #   backfill／update 的抓取流程
+│   ├── dbt.py                #   呼叫 dbt CLI
+│   ├── backup.py             #   pg_dump 與保留份數
 │   └── cli.py                #   指令進入點 `nba`
+├── scripts/
+│   ├── record_fixtures.py    #   錄製測試用 ESPN 回傳到 tests/fixtures/
+│   └── crosscheck_sdv.py     #   與 sportsdataverse CSV 交叉比對（驗收用）
 ├── warehouse/                # dbt 專案
-│   ├── seeds/                #   fantasy_weeks.csv
-│   ├── models/staging/
-│   └── models/mart/
+│   ├── seeds/                #   fantasy_weeks.csv（_seeds.yml 定義欄位與測試）
+│   ├── macros/               #   to_int、generate_schema_name
+│   ├── models/staging/       #   含 ephemeral 的 stg_news_articles（新聞文章去重，不落表）
+│   ├── models/mart/
+│   └── tests/                #   singular dbt tests
 ├── backups/                  # pg_dump 輸出（gitignore）
 └── tests/                    # pytest
 ```
@@ -163,10 +173,10 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 
 | 模型 | 粒度 | 主要欄位 |
 |---|---|---|
-| `stg_games` | 一場比賽 | `event_id`、`season`、`game_date_et`、`start_time_utc`、`home_team_id`、`away_team_id`、`home_score`、`away_score`、`status`、`game_type` |
+| `stg_games` | 一場比賽 | `event_id`、`season`、`game_date_et`、`start_time_utc`、`home_team_id`、`away_team_id`、`home_score`、`away_score`、`status`、`is_completed`、`game_type` |
 | `stg_player_games` | 一位球員 × 一場 | `event_id`、`player_id`、`team_id`、`starter`、`did_not_play`、`minutes`、`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`oreb`、`dreb`、`pf`、`plus_minus`、`is_double_double` |
 | `stg_players` | 一位球員（最新名單） | `player_id`、`display_name`、`team_id`、`position`、`jersey` |
-| `stg_injuries` | 一次快照 × 一位球員 | `snapshot_date`、`player_id`、`status`、`short_comment`、`long_comment`、`espn_updated_at` |
+| `stg_injuries` | 一次快照 × 一位球員 | `snapshot_date`、`player_id`、`team_id`、`status`、`short_comment`、`long_comment`、`espn_updated_at` |
 | `stg_news` | 一篇文章（依 `id` 去重） | `article_id`、`published_at`、`headline`、`description`、`article_type` |
 | `stg_news_athletes` | 文章 × 球員 | `article_id`、`player_id`（由 `categories` 中的球員類別解析） |
 
@@ -190,7 +200,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 | 模型 | 粒度 | 內容 |
 |---|---|---|
 | `dim_fantasy_week` | 一季 × 一週 | `season`、`week_num`、`start_date`、`end_date`；來源為 seed `fantasy_weeks.csv` |
-| `fct_player_game` | 計入 fantasy 的球員 × 場 | 只納入 `game_type` 為 `regular`、`cup_group`、`cup_knockout` 且 `did_not_play = false` 的紀錄；附 `season`、`week_num` |
+| `fct_player_game` | 計入 fantasy 的球員 × 場 | `event_id`、`player_id`、`team_id`、`season`、`week_num`、`game_date_et`、`game_type`、`minutes`、`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`is_double_double`；只納入 `game_type` 為 `regular`、`cup_group`、`cup_knockout` 且 `did_not_play = false` 的紀錄 |
 | `fct_player_week` | 一位球員 × 一週 | `games_played`、`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`dd` |
 | `fct_team_week_schedule` | 一支球隊 × 一週（含未來賽程） | `games_scheduled`；納入範圍同 `fct_player_game` 的比賽類型 |
 
