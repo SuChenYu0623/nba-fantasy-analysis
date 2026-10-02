@@ -37,7 +37,8 @@ parsed as (
         team_id,
         coalesce((athlete->>'starter')::boolean, false) as starter,
         coalesce((athlete->>'didNotPlay')::boolean, false)
-            or jsonb_array_length(coalesce(athlete->'stats', '[]'::jsonb)) = 0 as did_not_play,
+            or jsonb_array_length(coalesce(athlete->'stats', '[]'::jsonb)) = 0
+            or {{ to_int("s->>'minutes'") }} is null as did_not_play,
         {{ to_int("s->>'minutes'") }} as minutes,
         {{ to_int("split_part(s->>'fieldGoalsMade-fieldGoalsAttempted', '-', 1)") }} as fgm,
         {{ to_int("split_part(s->>'fieldGoalsMade-fieldGoalsAttempted', '-', 2)") }} as fga,

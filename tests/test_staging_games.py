@@ -127,6 +127,26 @@ def test_double_double_flag(wh):
         assert flag == (sum(1 for v in cats if (v or 0) >= 10) >= 2)
 
 
+def test_non_numeric_minutes_row_is_flagged_dnp(wh):
+    name = "summary_401810837.json"
+    found = None
+    for team in fixture_json(name)["boxscore"]["players"]:
+        block = team["statistics"][0]
+        idx = block["keys"].index("minutes")
+        for athlete in block["athletes"]:
+            if athlete["stats"] and not athlete["stats"][idx].isdigit():
+                found = athlete["athlete"]["id"]
+    assert found, "fixture has no athlete with non-numeric minutes"
+    row = one(
+        wh,
+        "SELECT did_not_play, minutes FROM staging.stg_player_games WHERE event_id = '401810837' AND player_id = %s",
+        (found,),
+    )
+    assert row == (True, None)
+    bad = one(wh, "SELECT count(*) FROM staging.stg_player_games WHERE NOT did_not_play AND minutes IS NULL")
+    assert bad[0] == 0
+
+
 def test_latest_summary_wins(settings, test_db):
     with psycopg.connect(settings.dsn(test_db), autocommit=True) as c:
         truncate_raw(c)
