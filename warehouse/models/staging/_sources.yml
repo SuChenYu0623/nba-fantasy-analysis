@@ -1,0 +1,11 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    tables:
+      - name: espn_scoreboard
+      - name: espn_game_summary
+      - name: espn_team_roster
+      - name: espn_injuries
+      - name: espn_news

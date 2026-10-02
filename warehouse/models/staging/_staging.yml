@@ -1,0 +1,35 @@
+version: 2
+
+models:
+  - name: stg_games
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: season
+        data_tests: [not_null]
+      - name: game_date_et
+        data_tests: [not_null]
+      - name: game_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [preseason, regular, cup_group, cup_knockout, cup_final, allstar, playin, playoff]
+
+  - name: stg_player_games
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "event_id || '-' || player_id"
+    columns:
+      - name: event_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_games')
+                field: event_id
+      - name: player_id
+        data_tests: [not_null]
+      - name: team_id
+        data_tests: [not_null]

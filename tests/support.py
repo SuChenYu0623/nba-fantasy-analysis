@@ -1,8 +1,9 @@
 import json
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from ingest.espn import EspnError, Fetched
+from ingest.load import insert_keyed, insert_snapshot
 
 
 RAW_TABLES = (
@@ -70,3 +71,19 @@ class FakeClient:
     def news(self) -> Fetched:
         self.calls.append(("news",))
         return Fetched("fake://news", {"articles": []})
+
+
+def load_fixtures(conn, scoreboards=(), summaries=(), rosters=(), injuries=(), news=()) -> None:
+    for name in scoreboards:
+        day = datetime.strptime(name.removeprefix("scoreboard_").removesuffix(".json"), "%Y%m%d").date()
+        insert_keyed(conn, "espn_scoreboard", day, f"fixture://{name}", fixture_json(name))
+    for name in summaries:
+        event_id = name.removeprefix("summary_").removesuffix(".json")
+        insert_keyed(conn, "espn_game_summary", event_id, f"fixture://{name}", fixture_json(name))
+    for name in rosters:
+        team_id = name.removeprefix("roster_").removesuffix(".json")
+        insert_keyed(conn, "espn_team_roster", team_id, f"fixture://{name}", fixture_json(name))
+    for name in injuries:
+        insert_snapshot(conn, "espn_injuries", f"fixture://{name}", fixture_json(name))
+    for name in news:
+        insert_snapshot(conn, "espn_news", f"fixture://{name}", fixture_json(name))

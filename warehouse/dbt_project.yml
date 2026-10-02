@@ -1,0 +1,21 @@
+name: nba_warehouse
+version: "1.0.0"
+config-version: 2
+profile: nba_warehouse
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+
+models:
+  nba_warehouse:
+    +materialized: table
+    staging:
+      +schema: staging
+    mart:
+      +schema: mart
+
+seeds:
+  nba_warehouse:
+    +schema: mart
