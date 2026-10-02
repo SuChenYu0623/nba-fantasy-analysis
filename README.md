@@ -10,6 +10,7 @@
 venv/bin/pip install -e '.[dev]'
 cp .env.example .env
 docker compose up -d
+venv/bin/alembic upgrade head   # 建立 raw schema（Task 9 之後可改用 nba db up）
 ```
 
 PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env`。
