@@ -178,6 +178,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 - **`is_double_double`**：PTS、REB、AST、STL、BLK 中有兩項以上 ≥ 10。
 - **`stg_injuries.snapshot_date`**：`fetched_at` 轉成美東時間後的日期；同一天多次抓取時取最後一筆。
 - **`stg_injuries.player_id`**：ESPN 傷病資料的 `athlete` 沒有 `id` 欄位，從 `athlete.links[0].href`（`.../player/_/id/{id}/...`）解析。
+- **`stg_player_games` 排除沒有 athlete id 的 box score 列**：ESPN 偶爾列出沒有 id、成績為空或 `--` 的球員。已知案例：Lachlan Olbrich（Bulls），2025-26 季 2026-04-01 之前共 48 場；其中有上場的 8 場會缺他的成績。透過 ESPN core API 補回的做法延後處理。
 - 每個業務 key 取 raw 中 `fetched_at` 最新的一筆。
 
 ## 7. mart 層（dbt）
@@ -234,7 +235,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 dbt 測試項目：
 
 - 基本：各模型業務 key 唯一、不可為空；`game_type` 只能是允許值。
-- 一致性：每場比賽各隊球員 PTS 加總等於 `stg_games` 的該隊比分。
+- 一致性：每場比賽各隊球員 PTS 加總等於 `stg_games` 的該隊比分。此 test 的 severity 為 `warn`：ESPN 可能漏掉某位球員的成績（見 6.1 的無 id 列），球員加總會少於比分，只以警告呈現而不使 `nba update` 失敗。
 - 合理性：`fgm ≤ fga`、`tpm ≤ fgm`、`tpa ≤ fga`、`ftm ≤ fta`。
 
 ## 10. 維運

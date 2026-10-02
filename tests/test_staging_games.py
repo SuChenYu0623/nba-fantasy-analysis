@@ -147,6 +147,26 @@ def test_non_numeric_minutes_row_is_flagged_dnp(wh):
     assert bad[0] == 0
 
 
+def test_athlete_without_id_is_excluded_and_points_check_only_warns(settings, test_db):
+    with psycopg.connect(settings.dsn(test_db), autocommit=True) as c:
+        truncate_raw(c)
+        player_id = first_player("summary_401810831.json", played=True)
+        gapped = copy.deepcopy(fixture_json("summary_401810831.json"))
+        for team in gapped["boxscore"]["players"]:
+            for athlete in team["statistics"][0]["athletes"]:
+                if athlete["athlete"]["id"] == player_id:
+                    del athlete["athlete"]["id"]
+        load_fixtures(c, scoreboards=["scoreboard_20260315.json"], summaries=[])
+        insert_keyed(c, "espn_game_summary", "401810831", "fixture://id-gap", gapped)
+        result = run_dbt("build", target="test", capture=True)
+        assert result.returncode == 0, result.stdout[-6000:]
+
+        assert one(c, "SELECT count(*) FROM staging.stg_player_games WHERE player_id IS NULL")[0] == 0
+        assert one(c, "SELECT count(*) FROM staging.stg_player_games WHERE event_id = '401810831' AND player_id = %s", (player_id,))[0] == 0
+        assert one(c, "SELECT count(*) FROM staging.stg_player_games WHERE event_id = '401810831'")[0] > 0
+        assert "WARN" in result.stdout and "assert_team_points_match_score" in result.stdout
+
+
 def test_latest_summary_wins(settings, test_db):
     with psycopg.connect(settings.dsn(test_db), autocommit=True) as c:
         truncate_raw(c)
