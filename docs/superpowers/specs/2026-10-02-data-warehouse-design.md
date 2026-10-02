@@ -177,7 +177,8 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 | `stg_games` | 一場比賽 | `event_id`、`season`、`game_date_et`、`start_time_utc`、`home_team_id`、`away_team_id`、`home_score`、`away_score`、`status`、`is_completed`、`game_type` |
 | `stg_player_games` | 一位球員 × 一場 | `event_id`、`player_id`、`display_name`（box score 上的名字）、`position`（box score 上的位置縮寫，可為 NULL）、`team_id`、`starter`、`did_not_play`、`minutes`、`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`oreb`、`dreb`、`pf`、`plus_minus`、`is_double_double` |
 | `stg_players` | 一位球員（最新名單） | `player_id`、`display_name`、`team_id`、`position`、`jersey` |
-| `stg_player_bio` | 一位球員 | `player_id`、`birth_date`；來源優先序 `espn_athlete` → 最新現役名單 `espn_team_roster`，`dateOfBirth` 取 UTC 日期 || `stg_injuries` | 一次快照 × 一位球員 | `snapshot_date`、`player_id`、`team_id`、`status`、`short_comment`、`long_comment`、`espn_updated_at` |
+| `stg_player_bio` | 一位球員 | `player_id`、`birth_date`；來源優先序 `espn_athlete` → 最新現役名單 `espn_team_roster`，`dateOfBirth` 取 UTC 日期 |
+| `stg_injuries` | 一次快照 × 一位球員 | `snapshot_date`、`player_id`、`team_id`、`status`、`short_comment`、`long_comment`、`espn_updated_at` |
 | `stg_news` | 一篇文章（依 `id` 去重） | `article_id`、`published_at`、`headline`、`description`、`article_type` |
 | `stg_news_athletes` | 文章 × 球員 | `article_id`、`player_id`（由 `categories` 中的球員類別解析） |
 
