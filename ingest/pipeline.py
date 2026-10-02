@@ -81,7 +81,9 @@ def update(conn, client, today: date) -> RunStats:
     season_start, _ = season_bounds(season_for(today))
     yesterday = today - timedelta(days=1)
 
-    unsettled_past = [d for d, ok in scoreboard_settled(conn, season_start, yesterday - timedelta(days=1)).items() if not ok]
+    past_end = yesterday - timedelta(days=1)
+    settled = scoreboard_settled(conn, season_start, past_end)
+    unsettled_past = [d for d in _days(season_start, past_end) if not settled.get(d, False)]
     window = _days(yesterday, today + timedelta(days=SCHEDULE_AHEAD_DAYS))
     _fetch_scoreboards(conn, client, stats, sorted(set(unsettled_past) | set(window)))
 

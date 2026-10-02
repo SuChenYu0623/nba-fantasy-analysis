@@ -147,8 +147,8 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 
 | 表 | 業務 key | endpoint | 抓取時機 |
 |---|---|---|---|
-| `raw.espn_scoreboard` | `game_date` (date) | `/scoreboard?dates=YYYYMMDD` | 回填：該季 10/1 至 6/30 逐日，已「結清」（當日比賽全數完賽或無比賽）的日期跳過；每日：昨天、今天、未來 14 天，加上本季過去尚未結清的日期（補回漏跑的日子） |
-| `raw.espn_game_summary` | `event_id` (text) | `/summary?event={id}` | 比賽已完賽時抓；每日另外重抓過去 3 天的已完賽比賽 |
+| `raw.espn_scoreboard` | `game_date` (date) | `/scoreboard?dates=YYYYMMDD` | 回填：該季 10/1 至 6/30 逐日，已「結清」（當日比賽全數完賽或無比賽）的日期跳過；每日：昨天、今天、未來 14 天，加上本季過去尚未結清的日期，含從未抓過的日期（補回漏跑的日子） |
+| `raw.espn_game_summary` | `event_id` (text) | `/summary?event={id}` | 比賽已完賽時抓；每日另外重抓今天與過去 3 天的已完賽比賽 |
 | `raw.espn_team_roster` | `team_id` (text) | `/teams/{id}/roster` | 每日 30 隊 |
 | `raw.espn_injuries` | 無（整份快照） | `/injuries` | 每日 |
 | `raw.espn_news` | 無（整份快照） | `/news?limit=50` | 每日 |
@@ -205,7 +205,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 | `nba db up` | `alembic upgrade head` |
 | `nba backfill --season 2025` | 逐日抓該季賽程 → 抓所有已完賽比賽的 summary → `dbt run` → `dbt test`。可接續執行：raw 已有、且最新一筆狀態為已完賽的比賽會跳過 |
 | `nba backfill --season 2027` | 同上；用於開季前一次抓下 2026-27 整季賽程，讓 `fct_team_week_schedule` 涵蓋全季未來賽程（未開打的比賽沒有 summary 可抓） |
-| `nba update` | 賽程（昨天、今天、未來 14 天）→ 已完賽比賽 summary（含過去 3 天重抓）→ 30 隊名單 → 傷病 → 新聞 → `dbt run` → `dbt test` → `pg_dump` |
+| `nba update` | 賽程（昨天、今天、未來 14 天，加上本季過去尚未結清或從未抓過的日期）→ 已完賽比賽 summary（含今天與過去 3 天重抓）→ 30 隊名單 → 傷病 → 新聞 → `dbt run` → `dbt test` → `pg_dump` |
 | `nba backup` | `pg_dump` 到 `backups/`，保留最近 14 份 |
 
 ### 8.2 請求行為
@@ -213,7 +213,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 - 限速：每秒最多 1 次請求。兩季回填約 3,000 次請求，約 50 分鐘。
 - 重試：逾時、5xx、429 以指數退避重試 3 次。
 - 單筆失敗不中斷整批：記入 `ingest_run.errors`，結束時在終端機列出摘要；下次執行時會因為資料缺漏而自動補抓。
-- 寫入前只驗證頂層 key 是否存在（例如 summary 必須有 `boxscore`），不解析內容。
+- 寫入前只驗證頂層 key 是否存在（例如 summary 必須有 `boxscore`），不解析內容。唯一的例外是 `/teams`：需要從中取出 30 隊 id，結構不符時視為該請求失敗，記入 errors 後繼續抓傷病與新聞。
 
 ### 8.3 失敗處理
 

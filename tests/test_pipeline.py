@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 from ingest.load import completed_events, events_missing_summary, insert_keyed, scoreboard_settled
 from ingest.pipeline import backfill, season_bounds, season_for, update
@@ -9,10 +9,6 @@ MAR15 = date(2026, 3, 15)
 
 def event(event_id: str, completed: bool) -> dict:
     return {"id": event_id, "status": {"type": {"completed": completed}}}
-
-
-def count(conn, table):
-    return conn.execute(f"SELECT count(*) FROM raw.{table}").fetchone()[0]
 
 
 def test_season_helpers():
@@ -104,9 +100,11 @@ def test_update_daily_flow(conn):
     stats = update(conn, client, today)
 
     scoreboard_days = [c[1] for c in client.calls if c[0] == "scoreboard"]
-    assert scoreboard_days[0] == MAR15
+    # 空的 raw：首跑涵蓋 season_start..today+14（過去未抓過的日期也要補）
+    assert scoreboard_days[0] == date(2025, 10, 1)
     assert scoreboard_days[-1] == date(2026, 3, 30)
-    assert len(scoreboard_days) == 16
+    assert len(scoreboard_days) == 181
+    assert MAR15 in scoreboard_days
     assert len([c for c in client.calls if c[0] == "summary"]) == 7
     assert ("roster", "1") in client.calls
     assert client.calls[-2:] == [("injuries",), ("news",)]
@@ -133,6 +131,19 @@ def test_update_heals_missed_unsettled_days(conn):
     update(conn, client, date(2026, 3, 16))
     assert ("scoreboard", missed) in client.calls
     assert ("summary", "m") in client.calls
+
+
+def test_update_fetches_never_fetched_past_days(conn):
+    today = date(2026, 3, 16)
+    first = FakeClient()
+    update(conn, first, today)
+    assert ("scoreboard", date(2025, 10, 1)) in first.calls
+    assert ("scoreboard", date(2026, 3, 1)) in first.calls
+
+    second = FakeClient()
+    update(conn, second, today)
+    window = [date(2026, 3, 15) + timedelta(days=i) for i in range(16)]
+    assert [c[1] for c in second.calls if c[0] == "scoreboard"] == window
 
 
 def test_update_records_teams_failure_and_continues(conn):

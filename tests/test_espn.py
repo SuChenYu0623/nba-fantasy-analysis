@@ -122,3 +122,16 @@ def test_throttle_spaces_requests_by_min_interval():
 def test_teams_returns_ids():
     body = {"sports": [{"leagues": [{"teams": [{"team": {"id": "1"}}, {"team": {"id": "2"}}]}]}]}
     assert make_client(lambda r: httpx.Response(200, json=body)).teams() == ["1", "2"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"sports": []},
+        {"sports": [{"leagues": [{"teams": [{"id": "1"}]}]}]},
+        {"sports": [{"leagues": None}]},
+    ],
+)
+def test_teams_malformed_payload_raises_espn_error(body):
+    with pytest.raises(EspnError, match="unexpected payload shape"):
+        make_client(lambda r: httpx.Response(200, json=body)).teams()

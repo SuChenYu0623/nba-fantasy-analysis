@@ -55,7 +55,10 @@ class EspnClient:
 
     def teams(self) -> list[str]:
         fetched = self._get("/teams", {}, ("sports",))
-        return [t["team"]["id"] for t in fetched.payload["sports"][0]["leagues"][0]["teams"]]
+        try:
+            return [t["team"]["id"] for t in fetched.payload["sports"][0]["leagues"][0]["teams"]]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise EspnError(fetched.url, f"unexpected payload shape: {type(exc).__name__}: {exc}") from exc
 
     def roster(self, team_id: str) -> Fetched:
         return self._get(f"/teams/{team_id}/roster", {}, ("athletes",))
