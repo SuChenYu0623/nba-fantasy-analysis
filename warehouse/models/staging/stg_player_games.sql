@@ -35,6 +35,7 @@ parsed as (
     select
         event_id,
         athlete->'athlete'->>'id' as player_id,
+        athlete->'athlete'->>'displayName' as display_name,
         team_id,
         coalesce((athlete->>'starter')::boolean, false) as starter,
         coalesce((athlete->>'didNotPlay')::boolean, false)

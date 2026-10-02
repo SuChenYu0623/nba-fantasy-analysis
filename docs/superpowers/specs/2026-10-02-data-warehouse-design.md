@@ -174,7 +174,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 | 模型 | 粒度 | 主要欄位 |
 |---|---|---|
 | `stg_games` | 一場比賽 | `event_id`、`season`、`game_date_et`、`start_time_utc`、`home_team_id`、`away_team_id`、`home_score`、`away_score`、`status`、`is_completed`、`game_type` |
-| `stg_player_games` | 一位球員 × 一場 | `event_id`、`player_id`、`team_id`、`starter`、`did_not_play`、`minutes`、`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`oreb`、`dreb`、`pf`、`plus_minus`、`is_double_double` |
+| `stg_player_games` | 一位球員 × 一場 | `event_id`、`player_id`、`display_name`（box score 上的名字）、`team_id`、`starter`、`did_not_play`、`minutes`、`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`oreb`、`dreb`、`pf`、`plus_minus`、`is_double_double` |
 | `stg_players` | 一位球員（最新名單） | `player_id`、`display_name`、`team_id`、`position`、`jersey` |
 | `stg_injuries` | 一次快照 × 一位球員 | `snapshot_date`、`player_id`、`team_id`、`status`、`short_comment`、`long_comment`、`espn_updated_at` |
 | `stg_news` | 一篇文章（依 `id` 去重） | `article_id`、`published_at`、`headline`、`description`、`article_type` |
@@ -203,12 +203,14 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 | `fct_player_game` | 計入 fantasy 的球員 × 場 | `event_id`、`player_id`、`team_id`、`season`、`week_num`、`game_date_et`、`game_type`、`minutes`、`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`is_double_double`；只納入 `game_type` 為 `regular`、`cup_group`、`cup_knockout` 且 `did_not_play = false` 的紀錄 |
 | `fct_player_week` | 一位球員 × 一週 | `games_played`、`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`dd` |
 | `fct_team_week_schedule` | 一支球隊 × 一週（含未來賽程） | `games_scheduled`；納入範圍同 `fct_player_game` 的比賽類型 |
+| `dim_player` | 一位球員 | `player_id`、`display_name`、`current_team_id`、`position`、`jersey`、`last_game_date`、`on_current_roster`；範圍為 `stg_player_games` 與 `stg_players` 出現過的所有球員 |
 
 ### 7.1 規則
 
 - **命中率只存分子與分母**（FGM/FGA、FTM/FTA、3PM/3PA），不存百分比。H2H 的命中率是整週總投進數除以總出手數，平均每場命中率會算錯。
 - **fantasy 週**：seed 預設以美東時間週一至週日切分，涵蓋 2025、2026、2027 三季；聯盟若有合併週，直接修改 seed。比賽依 `game_date_et` 歸屬週次。
 - **`fct_team_week_schedule` 排除佔位球隊**：NBA Cup 淘汰賽對手尚未決定時，ESPN 以佔位 team id（`-1`、`-2`…，實測見於 2027 季第 7–8 週）列出比賽；`team_id` 以 `-` 開頭者不計入（`stg_games` 照原樣保留），真正的對手球隊仍計入該場。
+- **`dim_player` 的名字來源**：`stg_players` 只含目前名單上的球員，退役、未簽約、海外球員沒有名字。`display_name` 優先用目前名單，否則取該球員最近一場（`start_time_utc`）box score 上的名字；`current_team_id`、`position`、`jersey` 只來自目前名單（不在名單上為 NULL）；`last_game_date` 為所有 `stg_player_games` 列（含 `did_not_play`）的最大 `game_date_et`，只在名單上的球員為 NULL；不需新增 API 呼叫。
 - `cup_final`、`allstar`、`playin`、`playoff` 不計入 mart，但完整保留在 staging，分析端如需納入可自行查詢。
 
 ## 8. ingest 行為

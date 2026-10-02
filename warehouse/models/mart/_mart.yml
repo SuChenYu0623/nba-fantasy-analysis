@@ -27,3 +27,10 @@ models:
       - unique:
           arguments:
             column_name: "season || '-' || week_num || '-' || team_id"
+
+  - name: dim_player
+    columns:
+      - name: player_id
+        data_tests: [unique, not_null]
+      - name: display_name
+        data_tests: [not_null]
