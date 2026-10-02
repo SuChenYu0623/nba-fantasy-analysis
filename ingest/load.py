@@ -1,5 +1,6 @@
 import hashlib
 import json
+from datetime import date
 
 from psycopg.types.json import Jsonb
 
@@ -55,3 +56,59 @@ def finish_run(conn, run_id: int, status: str, counts: dict, errors: list) -> No
         "UPDATE raw.ingest_run SET status = %s, counts = %s, errors = %s, finished_at = now() WHERE id = %s",
         (status, Jsonb(counts), Jsonb(errors), run_id),
     )
+
+
+LATEST_EVENTS_SQL = """
+    SELECT DISTINCT ON (e.value->>'id')
+        e.value->>'id' AS event_id,
+        s.game_date,
+        COALESCE((e.value->'status'->'type'->>'completed')::boolean, false) AS completed
+    FROM raw.espn_scoreboard s
+    CROSS JOIN LATERAL jsonb_array_elements(s.payload->'events') AS e(value)
+    ORDER BY e.value->>'id', s.fetched_at DESC, s.id DESC
+"""
+
+
+def scoreboard_settled(conn, start: date, end: date) -> dict[date, bool]:
+    rows = conn.execute(
+        """
+        SELECT game_date, NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements(payload->'events') AS e(value)
+            WHERE NOT COALESCE((e.value->'status'->'type'->>'completed')::boolean, false)
+        )
+        FROM (
+            SELECT DISTINCT ON (game_date) game_date, payload
+            FROM raw.espn_scoreboard
+            WHERE game_date BETWEEN %s AND %s
+            ORDER BY game_date, fetched_at DESC, id DESC
+        ) latest
+        """,
+        (start, end),
+    ).fetchall()
+    return {d: settled for d, settled in rows}
+
+
+def completed_events(conn, start: date, end: date) -> list[str]:
+    rows = conn.execute(
+        f"SELECT event_id FROM ({LATEST_EVENTS_SQL}) ev "
+        "WHERE completed AND game_date BETWEEN %s AND %s ORDER BY event_id",
+        (start, end),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def events_missing_summary(conn, start: date, end: date) -> list[str]:
+    rows = conn.execute(
+        f"""
+        SELECT event_id FROM ({LATEST_EVENTS_SQL}) ev
+        WHERE completed AND game_date BETWEEN %s AND %s
+          AND NOT EXISTS (
+            SELECT 1 FROM raw.espn_game_summary g
+            WHERE g.event_id = ev.event_id
+              AND COALESCE((g.payload->'header'->'competitions'->0->'status'->'type'->>'completed')::boolean, false)
+          )
+        ORDER BY event_id
+        """,
+        (start, end),
+    ).fetchall()
+    return [r[0] for r in rows]

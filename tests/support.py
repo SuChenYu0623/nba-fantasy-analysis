@@ -1,3 +1,10 @@
+import json
+from datetime import date
+from pathlib import Path
+
+from ingest.espn import EspnError, Fetched
+
+
 RAW_TABLES = (
     "espn_scoreboard",
     "espn_game_summary",
@@ -10,3 +17,56 @@ RAW_TABLES = (
 
 def truncate_raw(conn) -> None:
     conn.execute("TRUNCATE " + ", ".join(f"raw.{t}" for t in RAW_TABLES) + " RESTART IDENTITY")
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def fixture_json(name: str) -> dict:
+    return json.loads((FIXTURES / name).read_text())
+
+
+def synthetic_summary(completed: bool = True) -> dict:
+    return {
+        "boxscore": {"players": []},
+        "header": {"competitions": [{"status": {"type": {"completed": completed}}}]},
+        "gameInfo": {},
+    }
+
+
+class FakeClient:
+    """以 dict 提供回傳內容的 ESPN client 替身；呼叫順序記錄在 calls。"""
+
+    def __init__(self, scoreboards=None, summaries=None, fail_summaries=(), fail_teams=False):
+        self.scoreboards = scoreboards or {}
+        self.summaries = summaries or {}
+        self.fail_summaries = set(fail_summaries)
+        self.fail_teams = fail_teams
+        self.calls = []
+
+    def scoreboard(self, day: date) -> Fetched:
+        self.calls.append(("scoreboard", day))
+        return Fetched(f"fake://scoreboard/{day}", self.scoreboards.get(day, {"events": []}))
+
+    def summary(self, event_id: str) -> Fetched:
+        self.calls.append(("summary", event_id))
+        if event_id in self.fail_summaries:
+            raise EspnError(f"fake://summary/{event_id}", "HTTP 500")
+        return Fetched(f"fake://summary/{event_id}", self.summaries.get(event_id, synthetic_summary()))
+
+    def teams(self) -> list[str]:
+        self.calls.append(("teams",))
+        if self.fail_teams:
+            raise EspnError("fake://teams", "HTTP 500")
+        return ["1"]
+
+    def roster(self, team_id: str) -> Fetched:
+        self.calls.append(("roster", team_id))
+        return Fetched(f"fake://roster/{team_id}", {"athletes": []})
+
+    def injuries(self) -> Fetched:
+        self.calls.append(("injuries",))
+        return Fetched("fake://injuries", {"injuries": []})
+
+    def news(self) -> Fetched:
+        self.calls.append(("news",))
+        return Fetched("fake://news", {"articles": []})
