@@ -139,7 +139,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 ### 5.1 原則
 
 - **只新增、不覆蓋**：每次抓取新增一筆，保留 ESPN 事後修正數據與賽程異動的版本歷史；staging 取每個業務 key 的最新一筆。
-- **雜湊去重（僅限有業務 key 的表）**：新抓到的 `payload_sha256` 若與同一業務 key 的最新一筆相同，就不寫入。雜湊計算時排除頂層的 `timestamp` 欄位（ESPN 每次回傳都不同，roster 等 endpoint 都有）。
+- **雜湊去重（僅限有業務 key 的表）**：新抓到的 `payload_sha256` 若與同一業務 key 的最新一筆相同，就不寫入。雜湊計算時排除頂層的 `timestamp` 欄位（ESPN 每次回傳都不同，roster 等 endpoint 都有）。`espn_scoreboard` 另外忽略每個 `events[].competitions[]` 內的 `tickets`（票務剩餘張數，每次抓取都在變，會讓未來日期的賽程每次都被當成新版本）；只影響雜湊，寫入的 `payload` 仍是完整內容，其他表不受影響。
 - **快照表（傷病、新聞）每次執行都寫入一筆**，不去重：快照的意義就是「那一天的狀態」，即使內容相同也要留下當天的紀錄。
 - **唯一的修剪**：summary 只保留三個頂層區塊；其餘表保存完整回傳。
 
@@ -151,7 +151,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 | `fetched_at` | timestamptz | 抓取時間 |
 | `source_url` | text | 實際請求的 URL |
 | `payload` | jsonb | ESPN 回傳內容 |
-| `payload_sha256` | text | `payload` 排除頂層 `timestamp` 後的雜湊值 |
+| `payload_sha256` | text | `payload` 排除頂層 `timestamp` 後的雜湊值（`espn_scoreboard` 另排除 `events[].competitions[].tickets`） |
 
 ### 5.3 資料表
 

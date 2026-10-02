@@ -62,3 +62,43 @@ def test_ingest_run_lifecycle(conn):
         "SELECT status, counts, errors, finished_at IS NOT NULL FROM raw.ingest_run WHERE id = %s", (run_id,)
     ).fetchone()
     assert row == ("partial", {"espn_scoreboard": 3}, [{"table": "espn_game_summary", "key": "1"}], True)
+
+
+def _scoreboard(tickets, status="STATUS_SCHEDULED"):
+    return {
+        "events": [
+            {
+                "id": "1",
+                "status": {"type": {"name": status}},
+                "competitions": [{"id": "1", "tickets": [{"numberAvailable": tickets}]}],
+            }
+        ]
+    }
+
+
+def test_scoreboard_hash_ignores_competition_tickets(conn):
+    d = date(2026, 10, 14)
+    assert insert_keyed(conn, "espn_scoreboard", d, "u", _scoreboard(100)) is True
+    assert insert_keyed(conn, "espn_scoreboard", d, "u", _scoreboard(97)) is False
+    assert count(conn, "espn_scoreboard") == 1
+
+
+def test_scoreboard_hash_still_sees_real_changes(conn):
+    d = date(2026, 10, 14)
+    insert_keyed(conn, "espn_scoreboard", d, "u", _scoreboard(100))
+    assert insert_keyed(conn, "espn_scoreboard", d, "u", _scoreboard(100, status="STATUS_POSTPONED")) is True
+
+
+def test_scoreboard_storage_keeps_tickets(conn):
+    insert_keyed(conn, "espn_scoreboard", date(2026, 10, 14), "u", _scoreboard(100))
+    stored = conn.execute("SELECT payload FROM raw.espn_scoreboard").fetchone()[0]
+    assert stored["events"][0]["competitions"][0]["tickets"] == [{"numberAvailable": 100}]
+
+
+def test_tickets_key_elsewhere_still_counts(conn):
+    a = {"boxscore": {}, "events": [{"competitions": [{"tickets": 1}]}]}
+    b = {"boxscore": {}, "events": [{"competitions": [{"tickets": 2}]}]}
+    assert insert_keyed(conn, "espn_game_summary", "401", "u", a) is True
+    assert insert_keyed(conn, "espn_game_summary", "401", "u", b) is True
+    assert insert_keyed(conn, "espn_team_roster", "1", "u", {"tickets": 1}) is True
+    assert insert_keyed(conn, "espn_team_roster", "1", "u", {"tickets": 2}) is True

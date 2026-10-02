@@ -13,15 +13,20 @@ SNAPSHOT_TABLES = ("espn_injuries", "espn_news")
 VOLATILE_KEYS = ("timestamp",)
 
 
-def payload_hash(payload: dict) -> str:
+def payload_hash(payload: dict, table: str | None = None) -> str:
     stable = {k: v for k, v in payload.items() if k not in VOLATILE_KEYS}
+    if table == "espn_scoreboard":  # 票務數量每次抓都在變，不代表賽程有異動
+        stable["events"] = [
+            {**ev, "competitions": [{k: v for k, v in c.items() if k != "tickets"} for c in ev.get("competitions", [])]}
+            for ev in stable.get("events", [])
+        ]
     encoded = json.dumps(stable, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
     return hashlib.sha256(encoded).hexdigest()
 
 
 def insert_keyed(conn, table: str, key, url: str, payload: dict) -> bool:
     key_col = KEYED_TABLES[table]
-    digest = payload_hash(payload)
+    digest = payload_hash(payload, table)
     latest = conn.execute(
         f"SELECT payload_sha256 FROM raw.{table} WHERE {key_col} = %s ORDER BY fetched_at DESC, id DESC LIMIT 1",
         (key,),
