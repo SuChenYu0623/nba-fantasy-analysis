@@ -100,7 +100,7 @@ nba-fantasy-analysis/
 │   ├── config.py             #   讀 .env 的連線設定
 │   ├── espn.py               #   ESPN API client（限速、重試）
 │   ├── load.py               #   寫入 raw 表（雜湊去重）、raw 查詢
-│   ├── pipeline.py           #   backfill／update 的抓取流程
+│   ├── pipeline.py           #   backfill／update／fetch_bios 的抓取流程
 │   ├── dbt.py                #   呼叫 dbt CLI
 │   ├── backup.py             #   pg_dump 與保留份數
 │   └── cli.py                #   指令進入點 `nba`
@@ -168,7 +168,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 
 ### 5.4 營運紀錄
 
-`raw.ingest_run`：`id`、`command`（backfill／update）、`args`、`started_at`、`finished_at`、`status`（running／success／partial／failed）、`counts`（jsonb，各表新增筆數）、`errors`（jsonb，失敗的請求 URL 與錯誤訊息）。
+`raw.ingest_run`：`id`、`command`（backfill／update／fetch-bios）、`args`、`started_at`、`finished_at`、`status`（running／success／partial／failed）、`counts`（jsonb，各表新增筆數）、`errors`（jsonb，失敗的請求 URL 與錯誤訊息）。
 
 ## 6. staging 層（dbt）
 

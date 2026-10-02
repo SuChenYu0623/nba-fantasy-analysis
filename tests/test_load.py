@@ -109,14 +109,20 @@ def test_athletes_missing_bio(conn):
     from tests.support import fixture_json
 
     insert_keyed(conn, "espn_game_summary", "401810831", "u", fixture_json("summary_401810831.json"))
-    roster = {"athletes": [{"id": "has-dob", "dateOfBirth": "1990-01-01T08:00Z"}]}
-    insert_keyed(conn, "espn_team_roster", "1", "u", roster)
     box_ids = sorted({
         a["athlete"]["id"]
         for t in fixture_json("summary_401810831.json")["boxscore"]["players"]
         for a in t["statistics"][0]["athletes"]
         if a["athlete"].get("id")
     })
+    roster = {
+        "athletes": [
+            {"id": box_ids[1], "dateOfBirth": "1990-01-01T08:00Z"},  # 名單有出生日期 -> 排除
+            {"id": box_ids[2]},  # 名單無出生日期 -> 仍需補抓
+            {"dateOfBirth": "1992-01-01T08:00Z"},  # 無 id 的列不可讓結果變空
+        ]
+    }
+    insert_keyed(conn, "espn_team_roster", "1", "u", roster)
     insert_keyed(conn, "espn_athlete", box_ids[0], "u", {"id": box_ids[0], "dateOfBirth": "1991-01-01T08:00Z"})
 
-    assert athletes_missing_bio(conn) == box_ids[1:]
+    assert athletes_missing_bio(conn) == box_ids[2:]

@@ -145,10 +145,10 @@ def athletes_missing_bio(conn) -> list[str]:
             CROSS JOIN LATERAL jsonb_array_elements(r.payload->'athletes') AS a(value)
             WHERE a.value->>'dateOfBirth' IS NOT NULL
         )
-        SELECT athlete_id FROM box
-        WHERE athlete_id NOT IN (SELECT athlete_id FROM roster)
-          AND athlete_id NOT IN (SELECT athlete_id FROM raw.espn_athlete)
-        ORDER BY athlete_id
+        SELECT b.athlete_id FROM box b
+        WHERE NOT EXISTS (SELECT 1 FROM roster r WHERE r.athlete_id = b.athlete_id)
+          AND NOT EXISTS (SELECT 1 FROM raw.espn_athlete e WHERE e.athlete_id = b.athlete_id)
+        ORDER BY b.athlete_id
         """
     ).fetchall()
     return [r[0] for r in rows]
