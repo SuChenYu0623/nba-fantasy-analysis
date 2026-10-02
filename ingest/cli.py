@@ -56,10 +56,10 @@ def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool) -
         try:
             stats = job(conn, EspnClient(settings.espn_base_url))
             status = "partial" if stats.errors else "success"
-            if run_dbt("seed").returncode != 0 or run_dbt("run").returncode != 0:
+            if _dbt_failed("seed", stats) or _dbt_failed("run", stats):
                 status = "failed"
             else:
-                if run_dbt("test").returncode != 0:
+                if _dbt_failed("test", stats):
                     status = "failed"
                 if backup:
                     try:
@@ -67,12 +67,22 @@ def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool) -
                     except subprocess.CalledProcessError as exc:
                         stats.errors.append({"table": "backup", "key": None, "url": None, "error": str(exc)})
                         status = "failed"
+        except Exception as exc:
+            stats.errors.append({"table": "exception", "key": None, "url": None, "error": repr(exc)})
+            raise
         finally:
             conn.rollback()
             finish_run(conn, run_id, status, stats.counts, stats.errors)
             conn.commit()
     _print_summary(status, stats)
     return 0 if status == "success" else 1
+
+
+def _dbt_failed(step: str, stats: RunStats) -> bool:
+    code = run_dbt(step).returncode
+    if code != 0:
+        stats.errors.append({"table": "dbt", "key": step, "url": None, "error": f"dbt {step} exited {code}"})
+    return code != 0
 
 
 def _print_summary(status: str, stats: RunStats) -> None:

@@ -65,6 +65,7 @@ def test_dbt_run_failure_skips_test_and_backup(env, conn, monkeypatch):
     assert env["dbt"] == ["seed", "run"]
     assert env["backup"] == 0
     assert last_run(conn)[2] == "failed"
+    assert last_run(conn)[4] == [{"table": "dbt", "key": "run", "url": None, "error": "dbt run exited 1"}]
 
 
 def test_dbt_test_failure_still_backs_up(env, conn, monkeypatch):
@@ -74,6 +75,7 @@ def test_dbt_test_failure_still_backs_up(env, conn, monkeypatch):
     assert result.exit_code == 1
     assert env["backup"] == 1
     assert last_run(conn)[2] == "failed"
+    assert last_run(conn)[4] == [{"table": "dbt", "key": "test", "url": None, "error": "dbt test exited 1"}]
 
 
 def test_backup_failure_marks_failed(env, conn, monkeypatch):
@@ -107,4 +109,8 @@ def test_unexpected_exception_marks_failed(env, conn, monkeypatch):
     monkeypatch.setattr(pipeline, "update", boom)
     result = runner.invoke(cli.app, ["update"])
     assert result.exit_code != 0
+    assert isinstance(result.exception, RuntimeError)
     assert last_run(conn)[2] == "failed"
+    err = last_run(conn)[4][-1]
+    assert err["table"] == "exception"
+    assert "kaboom" in err["error"]
