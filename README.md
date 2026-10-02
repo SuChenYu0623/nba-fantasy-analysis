@@ -51,6 +51,14 @@ venv/bin/pytest
 
 測試使用同一個容器裡的 `nba_test` database，第一次執行時會自動建立。
 
+## 交叉驗證
+
+```bash
+venv/bin/python scripts/crosscheck_sdv.py --season 2026
+```
+
+下載 sportsdataverse 的 ESPN 逐場 CSV（快取在 `data/cache/`），在「球員 × 比賽」層級和倉儲比對，報告寫到 `reports/crosscheck_{season}.md`。sportsdataverse 只用來驗證，不寫進倉儲。
+
 ## ⚠️ 資料遺失警告
 
 資料只存在 Docker volume `nba_pg_data`，不在 git 裡。
