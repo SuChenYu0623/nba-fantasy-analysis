@@ -33,3 +33,32 @@ models:
         data_tests: [not_null]
       - name: team_id
         data_tests: [not_null]
+
+  - name: stg_players
+    columns:
+      - name: player_id
+        data_tests: [unique, not_null]
+      - name: team_id
+        data_tests: [not_null]
+
+  - name: stg_injuries
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "snapshot_date || '-' || player_id"
+    columns:
+      - name: snapshot_date
+        data_tests: [not_null]
+      - name: player_id
+        data_tests: [not_null]
+
+  - name: stg_news
+    columns:
+      - name: article_id
+        data_tests: [unique, not_null]
+
+  - name: stg_news_athletes
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "article_id || '-' || player_id"
