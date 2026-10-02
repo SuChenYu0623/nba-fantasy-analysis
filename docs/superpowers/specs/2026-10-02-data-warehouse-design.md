@@ -66,11 +66,13 @@ ESPN 行為特性：
 
 | 比賽 | `season.slug` | `type.abbreviation` | `notes` headline |
 |---|---|---|---|
+| 熱身賽 | `preseason` | `STD` | 空 |
 | 一般例行賽 | `regular-season` | `STD` | 空 |
 | NBA 盃小組賽 | `regular-season` | `STD` | `NBA Cup - Group Play` |
 | NBA 盃八強／四強 | `regular-season` | `STD` | `NBA Cup - Quarterfinals`／`Semifinals` |
 | NBA 盃冠軍戰 | `regular-season` | `CC` | `NBA Cup Championship` |
 | 明星賽 | `regular-season` | `ALLSTAR` | `NBA All-Star - ...` |
+| 附加賽 | `play-in-season` | `STD` | `NBA Play-In - ...` |
 | 季後賽 | `post-season` | `RD16` 等 | `East 1st Round - Game 1` 等 |
 
 明星賽被 ESPN 標為 `regular-season`，是過去 ESPN 與官方出賽數不一致（例如 SGA 79 場 vs. 76 場）的可能原因。
@@ -79,6 +81,9 @@ ESPN 行為特性：
 - **`/news`**：一次最多 50 篇，約涵蓋最近 4 天；每篇有 `id`、`published`、`headline`、`description`、`type`、`categories`。
 - **`/injuries`**：回傳當下全聯盟傷病名單，每筆有 `status`、`shortComment`、`longComment`、`date`、`athlete`。
 - **`/teams/{id}/roster`**：回傳球員 `id`、`displayName`、`position`、`jersey`。
+- **`/teams`**：30 隊清單，用來取得 roster 的 `team_id`，只當查表用，不存 raw。
+- **summary `header`** 沒有比賽類型標註（`type`、`notes`），比賽類型只能從 scoreboard 取得。
+- **季別起訖**：2024-25 為 2024-10-22 至 2025-04-13；2025-26 為 2025-10-21 至 2026-04-12；2026-27 為 2026-10-20 至 2027-04-11。
 
 ## 4. 架構
 
@@ -124,7 +129,8 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 ### 5.1 原則
 
 - **只新增、不覆蓋**：每次抓取新增一筆，保留 ESPN 事後修正數據與賽程異動的版本歷史；staging 取每個業務 key 的最新一筆。
-- **雜湊去重**：新抓到的 `payload_sha256` 若與同一業務 key 的最新一筆相同，就不寫入。
+- **雜湊去重（僅限有業務 key 的表）**：新抓到的 `payload_sha256` 若與同一業務 key 的最新一筆相同，就不寫入。雜湊計算時排除頂層的 `timestamp` 欄位（ESPN 每次回傳都不同，roster 等 endpoint 都有）。
+- **快照表（傷病、新聞）每次執行都寫入一筆**，不去重：快照的意義就是「那一天的狀態」，即使內容相同也要留下當天的紀錄。
 - **唯一的修剪**：summary 只保留三個頂層區塊；其餘表保存完整回傳。
 
 ### 5.2 共同欄位
@@ -135,13 +141,13 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 | `fetched_at` | timestamptz | 抓取時間 |
 | `source_url` | text | 實際請求的 URL |
 | `payload` | jsonb | ESPN 回傳內容 |
-| `payload_sha256` | text | `payload` 的雜湊值 |
+| `payload_sha256` | text | `payload` 排除頂層 `timestamp` 後的雜湊值 |
 
 ### 5.3 資料表
 
 | 表 | 業務 key | endpoint | 抓取時機 |
 |---|---|---|---|
-| `raw.espn_scoreboard` | `game_date` (date) | `/scoreboard?dates=YYYYMMDD` | 回填：該季 10/1 至 6/30 逐日；每日：昨天、今天、未來 14 天 |
+| `raw.espn_scoreboard` | `game_date` (date) | `/scoreboard?dates=YYYYMMDD` | 回填：該季 10/1 至 6/30 逐日，已「結清」（當日比賽全數完賽或無比賽）的日期跳過；每日：昨天、今天、未來 14 天，加上本季過去尚未結清的日期（補回漏跑的日子） |
 | `raw.espn_game_summary` | `event_id` (text) | `/summary?event={id}` | 比賽已完賽時抓；每日另外重抓過去 3 天的已完賽比賽 |
 | `raw.espn_team_roster` | `team_id` (text) | `/teams/{id}/roster` | 每日 30 隊 |
 | `raw.espn_injuries` | 無（整份快照） | `/injuries` | 每日 |
@@ -166,10 +172,12 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 
 ### 6.1 規則
 
-- **`game_type`** 允許值：`regular`、`cup_group`、`cup_knockout`（八強、四強）、`cup_final`、`allstar`、`playin`、`playoff`。依第 3 節的 ESPN 標註判定。
+- **`stg_games` 以 scoreboard 為來源**：summary 的 `header` 沒有 `type` 與 `notes`，比賽類型只能從 scoreboard 判斷。同一場比賽出現在多天 scoreboard 時（延期），取 `fetched_at` 最新的一筆。
+- **`game_type`** 允許值：`preseason`、`regular`、`cup_group`、`cup_knockout`（八強、四強）、`cup_final`、`allstar`、`playin`、`playoff`。依第 3 節的 ESPN 標註判定（`season.slug` 為 `preseason` → `preseason`；`play-in-season` → `playin`）。
 - **`game_date_et`**：開賽時間轉成 `America/New_York` 後的日期。
 - **`is_double_double`**：PTS、REB、AST、STL、BLK 中有兩項以上 ≥ 10。
 - **`stg_injuries.snapshot_date`**：`fetched_at` 轉成美東時間後的日期；同一天多次抓取時取最後一筆。
+- **`stg_injuries.player_id`**：ESPN 傷病資料的 `athlete` 沒有 `id` 欄位，從 `athlete.links[0].href`（`.../player/_/id/{id}/...`）解析。
 - 每個業務 key 取 raw 中 `fetched_at` 最新的一筆。
 
 ## 7. mart 層（dbt）
