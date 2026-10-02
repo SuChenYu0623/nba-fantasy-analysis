@@ -67,7 +67,8 @@ def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool) -
                     except subprocess.CalledProcessError as exc:
                         stats.errors.append({"table": "backup", "key": None, "url": None, "error": str(exc)})
                         status = "failed"
-        except Exception as exc:
+        except BaseException as exc:
+            status = "failed"
             stats.errors.append({"table": "exception", "key": None, "url": None, "error": repr(exc)})
             raise
         finally:

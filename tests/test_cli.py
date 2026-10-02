@@ -18,11 +18,15 @@ def env(monkeypatch, settings, test_db, conn):
 
     def fake_dbt(*args, **kwargs):
         calls["dbt"].append(args[0])
+        if args[0] in calls.get("dbt_raise", {}):
+            raise calls["dbt_raise"][args[0]]
         code = calls.get("dbt_fail", {}).get(args[0], 0)
         return subprocess.CompletedProcess(args, code)
 
     def fake_backup(settings):
         calls["backup"] += 1
+        if calls.get("backup_raise"):
+            raise calls["backup_raise"]
         if calls.get("backup_fail"):
             raise subprocess.CalledProcessError(1, "pg_dump")
 
@@ -114,3 +118,24 @@ def test_unexpected_exception_marks_failed(env, conn, monkeypatch):
     err = last_run(conn)[4][-1]
     assert err["table"] == "exception"
     assert "kaboom" in err["error"]
+
+
+def test_exception_after_status_set_marks_failed(env, conn, monkeypatch):
+    env["dbt_raise"] = {"test": FileNotFoundError("dbt")}
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code != 0
+    assert isinstance(result.exception, FileNotFoundError)
+    assert last_run(conn)[2] == "failed"
+    err = last_run(conn)[4][-1]
+    assert err["table"] == "exception"
+    assert "FileNotFoundError" in err["error"]
+
+
+def test_keyboard_interrupt_during_backup_marks_failed(env, conn, monkeypatch):
+    env["backup_raise"] = KeyboardInterrupt()
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code != 0
+    assert last_run(conn)[2] == "failed"
+    assert last_run(conn)[4][-1]["table"] == "exception"
