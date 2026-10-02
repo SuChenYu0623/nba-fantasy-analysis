@@ -9,3 +9,4 @@ sources:
       - name: espn_team_roster
       - name: espn_injuries
       - name: espn_news
+      - name: espn_athlete

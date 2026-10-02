@@ -3,6 +3,7 @@ select
     pg.event_id,
     pg.player_id,
     pg.team_id,
+    pg.position,
     g.season,
     w.week_num,
     g.game_date_et,

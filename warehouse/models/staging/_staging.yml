@@ -62,3 +62,9 @@ models:
       - unique:
           arguments:
             column_name: "article_id || '-' || player_id"
+  - name: stg_player_bio
+    columns:
+      - name: player_id
+        data_tests: [unique, not_null]
+      - name: birth_date
+        data_tests: [not_null]

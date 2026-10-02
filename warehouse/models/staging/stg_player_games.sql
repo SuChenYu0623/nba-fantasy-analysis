@@ -36,6 +36,7 @@ parsed as (
         event_id,
         athlete->'athlete'->>'id' as player_id,
         athlete->'athlete'->>'displayName' as display_name,
+        athlete->'athlete'->'position'->>'abbreviation' as position,
         team_id,
         coalesce((athlete->>'starter')::boolean, false) as starter,
         coalesce((athlete->>'didNotPlay')::boolean, false)

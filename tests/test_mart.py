@@ -23,6 +23,8 @@ def wh(settings, test_db):
 def test_weeks_are_monday_to_sunday(wh):
     rows = wh.execute("SELECT season, count(*), min(start_date), max(end_date) FROM mart.dim_fantasy_week GROUP BY 1 ORDER BY 1").fetchall()
     assert rows == [
+        (2023, 25, date(2022, 10, 17), date(2023, 4, 9)),
+        (2024, 25, date(2023, 10, 23), date(2024, 4, 14)),
         (2025, 25, date(2024, 10, 21), date(2025, 4, 13)),
         (2026, 25, date(2025, 10, 20), date(2026, 4, 12)),
         (2027, 25, date(2026, 10, 19), date(2027, 4, 11)),
