@@ -1,0 +1,247 @@
+# NBA Fantasy 資料倉儲 — 設計文件
+
+- 日期：2026-10-02
+- 狀態：待審閱
+- 範圍：子專案 1／資料倉儲（分析引擎為後續子專案，另開 spec）
+
+## 1. 目標與背景
+
+### 1.1 最終用途
+
+建立一套球員分析系統，支援以下聯盟賽制的決策：
+
+- **賽制：** H2H Most Categories，每週一次對戰，11 類各自比較整週總數，只計整週總勝負（6:5 與 11:0 同為一勝）。
+- **11 類：** FG%、FT%、3PTM、3PT%、PTS、REB、AST、ST、BLK、TO、DD。其中 TO 越低越好。
+- **要支援的決策：**
+  - A. 季前選秀／拍賣估價
+  - B. 每週對戰（先發安排、各類勝率）
+  - C. 季中 waiver／交易評估
+
+### 1.2 本子專案的目標
+
+提供上述分析所需的**真實數據倉儲**：
+
+- 以 2024-25、2025-26 兩季的真實逐場數據為基底。
+- 開季後（2026-27）能用一個指令持續更新。
+- 分析一律從倉儲查詢真實數據，不依賴記憶，避免幻覺。
+
+### 1.3 成功標準
+
+1. 兩季歷史數據回填完成，`dbt test` 全數通過。
+2. 回填結果與 sportsdataverse 的 `player_box_2025.csv`、`player_box_2026.csv` 交叉比對，產出差異報告；扣除已知的比賽類型差異（明星賽、NBA 盃冠軍戰）後，剩餘差異須逐筆列出並可解釋（例如 ESPN 事後修正數據）。
+3. `nba update` 一個指令可完成每日更新，可重複執行且結果一致（冪等）。
+4. mart 可直接查出任一球員任一 fantasy 週的 11 類原始分子／分母，以及任一球隊任一週（含未來）的出賽數。
+
+## 2. 已確認的決策
+
+| 決策 | 結論 |
+|---|---|
+| repo | 單一 repo，資料倉儲與分析引擎並存，只透過資料庫溝通 |
+| 執行環境 | 先手動執行；之後再接本機 launchd 排程 |
+| 資料來源 | ESPN 單一來源（`site.api.espn.com`）；歷史兩季也用同一組 API 回填 |
+| 驗證來源 | sportsdataverse 的 ESPN 逐場 CSV，只用於交叉比對，不寫進倉儲 |
+| 資料存放 | 本機 Docker PostgreSQL，port `55432`；資料不進 git，git 只放程式碼與 migration |
+| 分層 | PG schema：`raw`、`staging`、`mart` |
+| 工具 | Alembic 管 `raw`；dbt 管 `staging` 與 `mart` |
+| Python | 3.12（3.10 於 2026-10 結束支援，重建 venv） |
+| 比賽 summary 保存範圍 | 只保留頂層 `boxscore`、`header`、`gameInfo` 三個區塊，區塊內容不改 |
+| 新聞 | 不收 summary 的 `news` 區塊（內容是抓取當下的聯盟新聞，與比賽無關）；改為每日抓 `/news` endpoint 存快照，從 2026-10-02 起累積 |
+| NBA 盃 | 標註比賽類型，原始資料不刪 |
+| fantasy 週 | 以美東時間（`America/New_York`）週一至週日切分，用 dbt seed 檔定義，可手動改為合併週 |
+
+## 3. 探勘結果（2026-10-02 實測）
+
+| 來源 | 結果 |
+|---|---|
+| stats.nba.com | 連線逾時（本機家用網路，帶完整瀏覽器 header 亦同） |
+| cdn.nba.com | 403 |
+| ESPN `site.api.espn.com` | 200，約 0.3 秒；box score 欄位涵蓋 11 類所需全部原始值 |
+| sportsdataverse 發布檔 | 200 |
+| Basketball-Reference | 200 |
+
+ESPN 行為特性：
+
+- **不支援日期範圍查詢**：`/scoreboard?dates=YYYYMMDD-YYYYMMDD` 回傳 400，賽程須逐日查詢。
+- **比賽類型標註**（`events[].season.slug`、`competitions[0].type.abbreviation`、`competitions[0].notes[].headline`）：
+
+| 比賽 | `season.slug` | `type.abbreviation` | `notes` headline |
+|---|---|---|---|
+| 一般例行賽 | `regular-season` | `STD` | 空 |
+| NBA 盃小組賽 | `regular-season` | `STD` | `NBA Cup - Group Play` |
+| NBA 盃八強／四強 | `regular-season` | `STD` | `NBA Cup - Quarterfinals`／`Semifinals` |
+| NBA 盃冠軍戰 | `regular-season` | `CC` | `NBA Cup Championship` |
+| 明星賽 | `regular-season` | `ALLSTAR` | `NBA All-Star - ...` |
+| 季後賽 | `post-season` | `RD16` 等 | `East 1st Round - Game 1` 等 |
+
+明星賽被 ESPN 標為 `regular-season`，是過去 ESPN 與官方出賽數不一致（例如 SGA 79 場 vs. 76 場）的可能原因。
+
+- **summary 大小**（單場實測）：完整 411 KB／gzip 43 KB；其中 `plays` 占 64%。只取三個區塊約 5 KB（gzip）。
+- **`/news`**：一次最多 50 篇，約涵蓋最近 4 天；每篇有 `id`、`published`、`headline`、`description`、`type`、`categories`。
+- **`/injuries`**：回傳當下全聯盟傷病名單，每筆有 `status`、`shortComment`、`longComment`、`date`、`athlete`。
+- **`/teams/{id}/roster`**：回傳球員 `id`、`displayName`、`position`、`jersey`。
+
+## 4. 架構
+
+### 4.1 repo 結構
+
+```
+nba-fantasy-analysis/
+├── docker-compose.yml        # postgres:17，port 55432，具名 volume nba_pg_data
+├── .env.example              # PG 連線資訊範本（.env 不 commit）
+├── pyproject.toml            # Python 3.12；httpx、psycopg、alembic、dbt-postgres
+├── migrations/               # Alembic：只管 raw schema
+├── ingest/                   # Python：抓 ESPN → 寫入 raw
+│   ├── espn.py               #   ESPN API client（限速、重試）
+│   ├── load.py               #   寫入 raw 表（雜湊去重）
+│   └── cli.py                #   指令進入點 `nba`
+├── warehouse/                # dbt 專案
+│   ├── seeds/                #   fantasy_weeks.csv
+│   ├── models/staging/
+│   └── models/mart/
+├── backups/                  # pg_dump 輸出（gitignore）
+└── tests/                    # pytest
+```
+
+### 4.2 資料流
+
+```
+ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ──dbt run──▶ mart ──▶ 分析引擎（後續子專案）
+```
+
+### 4.3 元件邊界
+
+- **ingest** 只寫入 `raw`，不解析 box score 內容；保存抓到的資料，並記錄抓取時間與 URL。
+- **dbt** 只讀 `raw`、只寫 `staging`、`mart`。所有欄位解析都在 dbt SQL 中完成。
+- **分析引擎**（後續子專案）只讀 `mart`，必要時讀 `staging`；不 import `ingest`。
+- 解析邏輯有誤時，修改 dbt model 後重跑即可，不需重抓 ESPN。
+
+### 4.4 季別慣例
+
+沿用 ESPN 慣例，`season` 以**結束年份**表示：`2025` = 2024-25 季，`2026` = 2025-26 季，`2027` = 2026-27 季。CLI 參數與所有資料表一致。
+
+## 5. raw 層（Alembic 管理）
+
+### 5.1 原則
+
+- **只新增、不覆蓋**：每次抓取新增一筆，保留 ESPN 事後修正數據與賽程異動的版本歷史；staging 取每個業務 key 的最新一筆。
+- **雜湊去重**：新抓到的 `payload_sha256` 若與同一業務 key 的最新一筆相同，就不寫入。
+- **唯一的修剪**：summary 只保留三個頂層區塊；其餘表保存完整回傳。
+
+### 5.2 共同欄位
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `id` | bigserial PK | |
+| `fetched_at` | timestamptz | 抓取時間 |
+| `source_url` | text | 實際請求的 URL |
+| `payload` | jsonb | ESPN 回傳內容 |
+| `payload_sha256` | text | `payload` 的雜湊值 |
+
+### 5.3 資料表
+
+| 表 | 業務 key | endpoint | 抓取時機 |
+|---|---|---|---|
+| `raw.espn_scoreboard` | `game_date` (date) | `/scoreboard?dates=YYYYMMDD` | 回填：該季 10/1 至 6/30 逐日；每日：昨天、今天、未來 14 天 |
+| `raw.espn_game_summary` | `event_id` (text) | `/summary?event={id}` | 比賽已完賽時抓；每日另外重抓過去 3 天的已完賽比賽 |
+| `raw.espn_team_roster` | `team_id` (text) | `/teams/{id}/roster` | 每日 30 隊 |
+| `raw.espn_injuries` | 無（整份快照） | `/injuries` | 每日 |
+| `raw.espn_news` | 無（整份快照） | `/news?limit=50` | 每日 |
+
+所有 endpoint 的前綴為 `https://site.api.espn.com/apis/site/v2/sports/basketball/nba`，前綴寫在 `.env`。
+
+### 5.4 營運紀錄
+
+`raw.ingest_run`：`id`、`command`（backfill／update）、`args`、`started_at`、`finished_at`、`status`（running／success／partial／failed）、`counts`（jsonb，各表新增筆數）、`errors`（jsonb，失敗的請求 URL 與錯誤訊息）。
+
+## 6. staging 層（dbt）
+
+| 模型 | 粒度 | 主要欄位 |
+|---|---|---|
+| `stg_games` | 一場比賽 | `event_id`、`season`、`game_date_et`、`start_time_utc`、`home_team_id`、`away_team_id`、`home_score`、`away_score`、`status`、`game_type` |
+| `stg_player_games` | 一位球員 × 一場 | `event_id`、`player_id`、`team_id`、`starter`、`did_not_play`、`minutes`、`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`oreb`、`dreb`、`pf`、`plus_minus`、`is_double_double` |
+| `stg_players` | 一位球員（最新名單） | `player_id`、`display_name`、`team_id`、`position`、`jersey` |
+| `stg_injuries` | 一次快照 × 一位球員 | `snapshot_date`、`player_id`、`status`、`short_comment`、`long_comment`、`espn_updated_at` |
+| `stg_news` | 一篇文章（依 `id` 去重） | `article_id`、`published_at`、`headline`、`description`、`article_type` |
+| `stg_news_athletes` | 文章 × 球員 | `article_id`、`player_id`（由 `categories` 中的球員類別解析） |
+
+### 6.1 規則
+
+- **`game_type`** 允許值：`regular`、`cup_group`、`cup_knockout`（八強、四強）、`cup_final`、`allstar`、`playin`、`playoff`。依第 3 節的 ESPN 標註判定。
+- **`game_date_et`**：開賽時間轉成 `America/New_York` 後的日期。
+- **`is_double_double`**：PTS、REB、AST、STL、BLK 中有兩項以上 ≥ 10。
+- **`stg_injuries.snapshot_date`**：`fetched_at` 轉成美東時間後的日期；同一天多次抓取時取最後一筆。
+- 每個業務 key 取 raw 中 `fetched_at` 最新的一筆。
+
+## 7. mart 層（dbt）
+
+| 模型 | 粒度 | 內容 |
+|---|---|---|
+| `dim_fantasy_week` | 一季 × 一週 | `season`、`week_num`、`start_date`、`end_date`；來源為 seed `fantasy_weeks.csv` |
+| `fct_player_game` | 計入 fantasy 的球員 × 場 | 只納入 `game_type` 為 `regular`、`cup_group`、`cup_knockout` 且 `did_not_play = false` 的紀錄；附 `season`、`week_num` |
+| `fct_player_week` | 一位球員 × 一週 | `games_played`、`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`dd` |
+| `fct_team_week_schedule` | 一支球隊 × 一週（含未來賽程） | `games_scheduled`；納入範圍同 `fct_player_game` 的比賽類型 |
+
+### 7.1 規則
+
+- **命中率只存分子與分母**（FGM/FGA、FTM/FTA、3PM/3PA），不存百分比。H2H 的命中率是整週總投進數除以總出手數，平均每場命中率會算錯。
+- **fantasy 週**：seed 預設以美東時間週一至週日切分，涵蓋 2025、2026、2027 三季；聯盟若有合併週，直接修改 seed。比賽依 `game_date_et` 歸屬週次。
+- `cup_final`、`allstar`、`playin`、`playoff` 不計入 mart，但完整保留在 staging，分析端如需納入可自行查詢。
+
+## 8. ingest 行為
+
+### 8.1 CLI
+
+| 指令 | 作用 |
+|---|---|
+| `nba db up` | `alembic upgrade head` |
+| `nba backfill --season 2025` | 逐日抓該季賽程 → 抓所有已完賽比賽的 summary → `dbt run` → `dbt test`。可接續執行：raw 已有、且最新一筆狀態為已完賽的比賽會跳過 |
+| `nba backfill --season 2027` | 同上；用於開季前一次抓下 2026-27 整季賽程，讓 `fct_team_week_schedule` 涵蓋全季未來賽程（未開打的比賽沒有 summary 可抓） |
+| `nba update` | 賽程（昨天、今天、未來 14 天）→ 已完賽比賽 summary（含過去 3 天重抓）→ 30 隊名單 → 傷病 → 新聞 → `dbt run` → `dbt test` → `pg_dump` |
+| `nba backup` | `pg_dump` 到 `backups/`，保留最近 14 份 |
+
+### 8.2 請求行為
+
+- 限速：每秒最多 1 次請求。兩季回填約 3,000 次請求，約 50 分鐘。
+- 重試：逾時、5xx、429 以指數退避重試 3 次。
+- 單筆失敗不中斷整批：記入 `ingest_run.errors`，結束時在終端機列出摘要；下次執行時會因為資料缺漏而自動補抓。
+- 寫入前只驗證頂層 key 是否存在（例如 summary 必須有 `boxscore`），不解析內容。
+
+### 8.3 失敗處理
+
+| 情況 | 行為 |
+|---|---|
+| ingest 有請求失敗 | 繼續執行 dbt；`ingest_run.status = partial`；結束碼非 0 |
+| `dbt run` 失敗 | 不執行 `dbt test`、不備份；`status = failed`；raw 不回滾 |
+| `dbt test` 失敗 | 照常備份；`status = failed`；終端機顯示失敗的測試；raw 不回滾 |
+
+## 9. 測試
+
+| 對象 | 方式 |
+|---|---|
+| ESPN client（限速、重試、頂層 key 驗證） | pytest，使用錄製的真實回傳 fixture，不實際呼叫 API |
+| raw 寫入、雜湊去重、可接續執行 | pytest，連到同一個容器中的測試用 database |
+| 解析邏輯 | dbt test，使用 fixture 比賽資料 |
+| 驗收 | 回填兩季後，與 sportsdataverse CSV 比對每位球員的出賽數與各項總計，輸出差異報告 |
+
+dbt 測試項目：
+
+- 基本：各模型業務 key 唯一、不可為空；`game_type` 只能是允許值。
+- 一致性：每場比賽各隊球員 PTS 加總等於 `stg_games` 的該隊比分。
+- 合理性：`fgm ≤ fga`、`tpm ≤ fgm`、`tpa ≤ fga`、`ftm ≤ fta`。
+
+## 10. 維運
+
+- `docker-compose.yml`：`postgres:17`，host port `55432`，具名 volume `nba_pg_data`。
+- `.env`：PG 連線資訊、ESPN base URL；只 commit `.env.example`。
+- `backups/`、`venv/`、`.env` 加入 `.gitignore`。
+- README 必須寫明：
+  - `docker compose down -v` 會刪除 volume，傷病與新聞快照**無法從 ESPN 補回**。
+  - 如何從 `backups/` 還原。
+
+## 11. 不在本期範圍
+
+- launchd 排程（下一步再接）
+- 分析引擎：G-score、勝率模擬、拍賣估價等（後續子專案）
+- Yahoo 位置資格
+- 新秀排名、歷史新聞回補（例如 RotoWire）
+- 季後賽統計進入 mart（raw 與 staging 會保留）
