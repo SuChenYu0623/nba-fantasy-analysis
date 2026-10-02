@@ -10,10 +10,46 @@
 venv/bin/pip install -e '.[dev]'
 cp .env.example .env
 docker compose up -d
-venv/bin/alembic upgrade head   # 建立 raw schema（Task 9 之後可改用 nba db up）
+venv/bin/nba db up
 ```
 
 PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env`。
+
+## 指令
+
+| 指令 | 作用 |
+|---|---|
+| `venv/bin/nba db up` | 執行 migration（建立／升級 raw schema） |
+| `venv/bin/nba backfill --season 2026` | 回填整季（`season` 為結束年份：2025 = 2024-25）。可中斷後接續執行 |
+| `venv/bin/nba backfill --season 2027` | 開季前抓下 2026-27 整季賽程 |
+| `venv/bin/nba update` | 每日更新：賽程、summary、名單、傷病、新聞 → dbt → 備份 |
+| `venv/bin/nba backup` | `pg_dump` 到 `backups/`，保留最近 14 份 |
+
+每次執行都記錄在 `raw.ingest_run`；結束碼非 0 代表 `partial` 或 `failed`，錯誤明細在該表的 `errors` 欄位。
+
+## 分層
+
+| schema | 管理 | 內容 |
+|---|---|---|
+| `raw` | Alembic（`migrations/`） | ESPN 原始回傳（JSONB），只新增不覆蓋 |
+| `staging` | dbt（`warehouse/models/staging`） | `stg_games`、`stg_player_games`、`stg_players`、`stg_injuries`、`stg_news`、`stg_news_athletes` |
+| `mart` | dbt（`warehouse/models/mart`） | `dim_fantasy_week`、`fct_player_game`、`fct_player_week`、`fct_team_week_schedule` |
+
+fantasy 週定義在 `warehouse/seeds/fantasy_weeks.csv`（美東時間週一至週日）；聯盟有合併週時直接改這個檔案。
+
+## 備份還原
+
+```bash
+docker compose exec -T db pg_restore -U nba -d nba --clean --if-exists < backups/nba_YYYYMMDD_HHMMSS.dump
+```
+
+## 測試
+
+```bash
+venv/bin/pytest
+```
+
+測試使用同一個容器裡的 `nba_test` database，第一次執行時會自動建立。
 
 ## ⚠️ 資料遺失警告
 
