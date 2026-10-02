@@ -36,8 +36,8 @@ class ProjectionParams:
 
 def projection_grid() -> list[ProjectionParams]:
     return [
-        ProjectionParams(d, t, m, a, k)
-        for d, t, m, k, a in itertools.product(DECAYS, SHRINK_TARGETS, MINUTES_BASES, GAMES_KS, (False, True))
+        ProjectionParams(d, t, m, a)
+        for d, t, m, a in itertools.product(DECAYS, SHRINK_TARGETS, MINUTES_BASES, (False, True))
     ]
 
 

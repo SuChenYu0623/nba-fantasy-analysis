@@ -15,10 +15,10 @@ def games_for(pid, season, n, start, **kw):
     return [game(pid, start + timedelta(days=i), season, **kw) for i in range(n)]
 
 
-def test_grid_has_192_combinations():
+def test_grid_has_64_combinations():
     grid = pj.projection_grid()
-    assert len(grid) == 192
-    assert len(set(grid)) == 192
+    assert len(grid) == 64
+    assert len(set(grid)) == 64
 
 
 def test_training_window_rejects_leak():
