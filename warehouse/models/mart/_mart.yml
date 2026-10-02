@@ -1,0 +1,29 @@
+version: 2
+
+models:
+  - name: dim_fantasy_week
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "season || '-' || week_num"
+
+  - name: fct_player_game
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "event_id || '-' || player_id"
+    columns:
+      - name: week_num
+        data_tests: [not_null]
+
+  - name: fct_player_week
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "season || '-' || week_num || '-' || player_id"
+
+  - name: fct_team_week_schedule
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "season || '-' || week_num || '-' || team_id"

@@ -1,0 +1,10 @@
+version: 2
+
+seeds:
+  - name: fantasy_weeks
+    config:
+      column_types:
+        season: integer
+        week_num: integer
+        start_date: date
+        end_date: date
