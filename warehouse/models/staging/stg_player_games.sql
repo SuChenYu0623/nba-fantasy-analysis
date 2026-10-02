@@ -16,7 +16,7 @@ athletes as (
     from latest l
     cross join lateral jsonb_array_elements(l.payload->'boxscore'->'players') as t(value)
     cross join lateral jsonb_array_elements(t.value->'statistics'->0->'athletes') as a(value)
-    where a.value->'athlete'->>'id' is not null  -- ESPN 偶爾列出沒有 id 也沒有成績的球員
+    where a.value->'athlete'->>'id' is not null  -- ESPN 偶爾列出沒有 id 的球員，成績為空或 '--'，即使實際有上場（見 spec 6.1）
 ),
 
 keyed as (

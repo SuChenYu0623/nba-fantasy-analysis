@@ -178,7 +178,11 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 - **`is_double_double`**：PTS、REB、AST、STL、BLK 中有兩項以上 ≥ 10。
 - **`stg_injuries.snapshot_date`**：`fetched_at` 轉成美東時間後的日期；同一天多次抓取時取最後一筆。
 - **`stg_injuries.player_id`**：ESPN 傷病資料的 `athlete` 沒有 `id` 欄位，從 `athlete.links[0].href`（`.../player/_/id/{id}/...`）解析。
-- **`stg_player_games` 排除沒有 athlete id 的 box score 列**：ESPN 偶爾列出沒有 id、成績為空或 `--` 的球員。已知案例：Lachlan Olbrich（Bulls），2025-26 季 2026-04-01 之前共 48 場；其中有上場的 8 場會缺他的成績。透過 ESPN core API 補回的做法延後處理。
+- **`stg_player_games` 排除沒有 athlete id 的 box score 列**：ESPN 偶爾列出沒有 id 的球員，成績為空或 `--`，即使該球員實際有上場也一樣。已知案例：Lachlan Olbrich（Bulls），2025-26 季 2026-04-01 之前共 48 列無 id（例行賽 43、季前賽 5；其中 34 列 `didNotPlay = false`），因此倉儲缺少他至少約 15 場實際有上場的例行賽成績：
+  - 8 場由交叉比對（`scripts/crosscheck_sdv.py`）抓到：sportsdataverse 有他的成績、倉儲沒有（其中 3 場得 0 分）。
+  - 7 場 sportsdataverse 同樣缺他（401810150、401810372、401810547、401810560、401810577、401810633、401810760，共 28 分），只能從 PTS 加總與比分的一致性警告（第 9 節）發現。
+  - 該 dbt warn 共列出 14 場 Bulls 球員 PTS 加總不等於比分（例行賽 12、季前賽 2），每場都有一列 `didNotPlay = false` 的無 id 列。
+  透過 ESPN core API 補回的做法延後處理。
 - 每個業務 key 取 raw 中 `fetched_at` 最新的一筆。
 
 ## 7. mart 層（dbt）
