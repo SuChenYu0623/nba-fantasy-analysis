@@ -208,6 +208,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 
 - **命中率只存分子與分母**（FGM/FGA、FTM/FTA、3PM/3PA），不存百分比。H2H 的命中率是整週總投進數除以總出手數，平均每場命中率會算錯。
 - **fantasy 週**：seed 預設以美東時間週一至週日切分，涵蓋 2025、2026、2027 三季；聯盟若有合併週，直接修改 seed。比賽依 `game_date_et` 歸屬週次。
+- **`fct_team_week_schedule` 排除佔位球隊**：NBA Cup 淘汰賽對手尚未決定時，ESPN 以佔位 team id（`-1`、`-2`…，實測見於 2027 季第 7–8 週）列出比賽；`team_id` 以 `-` 開頭者不計入（`stg_games` 照原樣保留），真正的對手球隊仍計入該場。
 - `cup_final`、`allstar`、`playin`、`playoff` 不計入 mart，但完整保留在 staging，分析端如需納入可自行查詢。
 
 ## 8. ingest 行為

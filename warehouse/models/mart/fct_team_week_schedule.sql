@@ -10,6 +10,11 @@ team_games as (
     select season, game_date_et, home_team_id as team_id from games
     union all
     select season, game_date_et, away_team_id from games
+),
+
+-- NBA Cup 淘汰賽對手未定時 ESPN 用佔位 team id（-1、-2…），不是真實球隊
+real_team_games as (
+    select * from team_games where team_id not like '-%'
 )
 
 select
@@ -17,7 +22,7 @@ select
     w.week_num,
     tg.team_id,
     count(*) as games_scheduled
-from team_games tg
+from real_team_games tg
 join {{ ref('dim_fantasy_week') }} w
     on w.season = tg.season
    and tg.game_date_et between w.start_date and w.end_date
