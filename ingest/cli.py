@@ -43,6 +43,13 @@ def update() -> None:
     raise typer.Exit(code)
 
 
+@app.command("fetch-bios")
+def fetch_bios() -> None:
+    """補抓出現在 box score 但沒有出生日期的球員（ESPN core API）→ dbt。"""
+    code = _run("fetch-bios", {}, lambda conn, client: pipeline.fetch_bios(conn, client), backup=False)
+    raise typer.Exit(code)
+
+
 @app.command()
 def backup() -> None:
     """pg_dump 到 backups/，保留最近 14 份。"""
@@ -57,7 +64,7 @@ def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool) -
         stats = RunStats()
         status = "failed"
         try:
-            stats = job(conn, EspnClient(settings.espn_base_url))
+            stats = job(conn, EspnClient(settings.espn_base_url, core_base_url=settings.espn_core_base_url))
             status = "partial" if stats.errors else "success"
             if _dbt_failed("seed", stats) or _dbt_failed("run", stats):
                 status = "failed"

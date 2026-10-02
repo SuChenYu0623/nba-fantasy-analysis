@@ -12,6 +12,7 @@ RAW_TABLES = (
     "espn_team_roster",
     "espn_injuries",
     "espn_news",
+    "espn_athlete",
     "ingest_run",
 )
 
@@ -71,6 +72,10 @@ class FakeClient:
     def news(self) -> Fetched:
         self.calls.append(("news",))
         return Fetched("fake://news", {"articles": []})
+
+    def athlete(self, athlete_id: str) -> Fetched:
+        self.calls.append(("athlete", athlete_id))
+        return Fetched(f"fake://athlete/{athlete_id}", {"id": athlete_id, "dateOfBirth": "1990-01-01T08:00Z"})
 
 
 def load_fixtures(conn, scoreboards=(), summaries=(), rosters=(), injuries=(), news=()) -> None:

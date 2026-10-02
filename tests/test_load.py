@@ -102,3 +102,21 @@ def test_tickets_key_elsewhere_still_counts(conn):
     assert insert_keyed(conn, "espn_game_summary", "401", "u", b) is True
     assert insert_keyed(conn, "espn_team_roster", "1", "u", {"tickets": 1}) is True
     assert insert_keyed(conn, "espn_team_roster", "1", "u", {"tickets": 2}) is True
+
+
+def test_athletes_missing_bio(conn):
+    from ingest.load import athletes_missing_bio
+    from tests.support import fixture_json
+
+    insert_keyed(conn, "espn_game_summary", "401810831", "u", fixture_json("summary_401810831.json"))
+    roster = {"athletes": [{"id": "has-dob", "dateOfBirth": "1990-01-01T08:00Z"}]}
+    insert_keyed(conn, "espn_team_roster", "1", "u", roster)
+    box_ids = sorted({
+        a["athlete"]["id"]
+        for t in fixture_json("summary_401810831.json")["boxscore"]["players"]
+        for a in t["statistics"][0]["athletes"]
+        if a["athlete"].get("id")
+    })
+    insert_keyed(conn, "espn_athlete", box_ids[0], "u", {"id": box_ids[0], "dateOfBirth": "1991-01-01T08:00Z"})
+
+    assert athletes_missing_bio(conn) == box_ids[1:]

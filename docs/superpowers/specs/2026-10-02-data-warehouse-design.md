@@ -162,8 +162,9 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 | `raw.espn_team_roster` | `team_id` (text) | `/teams/{id}/roster` | 每日 30 隊 |
 | `raw.espn_injuries` | 無（整份快照） | `/injuries` | 每日 |
 | `raw.espn_news` | 無（整份快照） | `/news?limit=50` | 每日 |
+| `raw.espn_athlete` | `athlete_id` (text) | core API `/athletes/{id}` | 由 `nba fetch-bios` 一次性補抓：出現在 box score、但現役名單與 `raw.espn_athlete` 皆無出生日期的球員 |
 
-所有 endpoint 的前綴為 `https://site.api.espn.com/apis/site/v2/sports/basketball/nba`，前綴寫在 `.env`。
+所有 endpoint 的前綴為 `https://site.api.espn.com/apis/site/v2/sports/basketball/nba`，前綴寫在 `.env`。`raw.espn_athlete` 例外，走 core API，前綴為 `https://sports.core.api.espn.com/v2/sports/basketball/leagues/nba`（`ESPN_CORE_BASE_URL`）。
 
 ### 5.4 營運紀錄
 
@@ -223,6 +224,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 | `nba backfill --season 2025` | 逐日抓該季賽程 → 抓所有已完賽比賽的 summary → `dbt run` → `dbt test`。可接續執行：raw 已有、且最新一筆狀態為已完賽的比賽會跳過 |
 | `nba backfill --season 2027` | 同上；用於開季前一次抓下 2026-27 整季賽程，讓 `fct_team_week_schedule` 涵蓋全季未來賽程（未開打的比賽沒有 summary 可抓） |
 | `nba update` | 賽程（昨天、今天、未來 14 天，加上本季過去尚未結清或從未抓過的日期）→ 已完賽比賽 summary（含今天與過去 3 天重抓）→ 30 隊名單 → 傷病 → 新聞 → `dbt run` → `dbt test` → `pg_dump` |
+| `nba fetch-bios` | 補抓出現在 box score 但沒有出生日期的球員（core API `/athletes/{id}`）→ `raw.espn_athlete` → `dbt run` → `dbt test`。已抓過的球員不重抓 |
 | `nba backup` | `pg_dump` 到 `backups/`，保留最近 14 份 |
 
 ### 8.2 請求行為
@@ -258,7 +260,7 @@ dbt 測試項目：
 ## 10. 維運
 
 - `docker-compose.yml`：`postgres:17`，host port `55432`，具名 volume `nba_pg_data`。
-- `.env`：PG 連線資訊、ESPN base URL；只 commit `.env.example`。
+- `.env`：PG 連線資訊、ESPN base URL、`ESPN_CORE_BASE_URL`（core API）；只 commit `.env.example`。
 - `backups/`、`venv/`、`.env` 加入 `.gitignore`。
 - README 必須寫明：
   - `docker compose down -v` 會刪除 volume，傷病與新聞快照**無法從 ESPN 補回**。

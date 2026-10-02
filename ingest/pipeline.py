@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from ingest.espn import EspnError, Fetched
 from ingest.load import (
+    athletes_missing_bio,
     completed_events,
     events_missing_summary,
     insert_keyed,
@@ -101,4 +102,11 @@ def update(conn, client, today: date) -> RunStats:
 
     _store(conn, stats, "espn_injuries", client.injuries)
     _store(conn, stats, "espn_news", client.news)
+    return stats
+
+
+def fetch_bios(conn, client) -> RunStats:
+    stats = RunStats()
+    for athlete_id in athletes_missing_bio(conn):
+        _store(conn, stats, "espn_athlete", lambda a=athlete_id: client.athlete(a), key=athlete_id)
     return stats

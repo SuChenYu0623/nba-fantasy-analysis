@@ -27,6 +27,7 @@ class EspnClient:
         self,
         base_url: str,
         *,
+        core_base_url: str | None = None,
         min_interval: float = 1.0,
         max_retries: int = 3,
         timeout: float = 30.0,
@@ -40,6 +41,7 @@ class EspnClient:
             transport=transport,
             headers={"User-Agent": "nba-fantasy-analysis/0.1"},
         )
+        self._core_base_url = core_base_url
         self._min_interval = min_interval
         self._max_retries = max_retries
         self._sleep = sleep
@@ -68,6 +70,11 @@ class EspnClient:
 
     def news(self) -> Fetched:
         return self._get("/news", {"limit": 50}, ("articles",))
+
+    def athlete(self, athlete_id: str) -> Fetched:
+        if not self._core_base_url:
+            raise ValueError("core_base_url is required for athlete()")
+        return self._get(f"{self._core_base_url}/athletes/{athlete_id}", {}, ("id",))
 
     def _throttle(self) -> None:
         if self._last_request is not None:

@@ -151,3 +151,18 @@ def test_update_records_teams_failure_and_continues(conn):
     stats = update(conn, client, date(2026, 3, 16))
     assert [e["table"] for e in stats.errors] == ["espn_team_roster"]
     assert ("injuries",) in client.calls
+
+
+def test_fetch_bios_fetches_missing_and_is_idempotent(conn):
+    from ingest.pipeline import fetch_bios
+
+    insert_keyed(conn, "espn_game_summary", "401810831", "u", fixture_json("summary_401810831.json"))
+    first = FakeClient()
+    stats = fetch_bios(conn, first)
+    fetched = [c[1] for c in first.calls if c[0] == "athlete"]
+    assert len(fetched) > 0
+    assert stats.counts == {"espn_athlete": len(fetched)}
+
+    second = FakeClient()
+    assert fetch_bios(conn, second).counts == {}
+    assert second.calls == []

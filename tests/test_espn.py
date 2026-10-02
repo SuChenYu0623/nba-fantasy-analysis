@@ -135,3 +135,22 @@ def test_teams_returns_ids():
 def test_teams_malformed_payload_raises_espn_error(body):
     with pytest.raises(EspnError, match="unexpected payload shape"):
         make_client(lambda r: httpx.Response(200, json=body)).teams()
+
+
+def test_athlete_uses_core_base_url():
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, json={"id": "3064514", "dateOfBirth": "1994-11-29T08:00Z"})
+
+    client = make_client(handler, core_base_url="https://core.test/nba")
+    fetched = client.athlete("3064514")
+    assert seen == ["https://core.test/nba/athletes/3064514"]
+    assert fetched.payload["dateOfBirth"] == "1994-11-29T08:00Z"
+
+
+def test_athlete_without_core_base_url_raises():
+    client = make_client(lambda r: httpx.Response(200, json={"id": "1"}))
+    with pytest.raises(ValueError, match="core_base_url"):
+        client.athlete("1")

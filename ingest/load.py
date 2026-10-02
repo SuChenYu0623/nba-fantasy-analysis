@@ -8,6 +8,7 @@ KEYED_TABLES = {
     "espn_scoreboard": "game_date",
     "espn_game_summary": "event_id",
     "espn_team_roster": "team_id",
+    "espn_athlete": "athlete_id",
 }
 SNAPSHOT_TABLES = ("espn_injuries", "espn_news")
 VOLATILE_KEYS = ("timestamp",)
@@ -115,5 +116,39 @@ def events_missing_summary(conn, start: date, end: date) -> list[str]:
         ORDER BY event_id
         """,
         (start, end),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def athletes_missing_bio(conn) -> list[str]:
+    """出現在 box score、但 raw 裡還沒有出生日期（現役名單或 espn_athlete 皆無）的球員。"""
+    rows = conn.execute(
+        """
+        WITH box AS (
+            SELECT DISTINCT a.value->'athlete'->>'id' AS athlete_id
+            FROM (
+                SELECT DISTINCT ON (event_id) payload
+                FROM raw.espn_game_summary
+                ORDER BY event_id, fetched_at DESC, id DESC
+            ) s
+            CROSS JOIN LATERAL jsonb_array_elements(s.payload->'boxscore'->'players') AS t(value)
+            CROSS JOIN LATERAL jsonb_array_elements(t.value->'statistics'->0->'athletes') AS a(value)
+            WHERE a.value->'athlete'->>'id' IS NOT NULL
+        ),
+        roster AS (
+            SELECT DISTINCT a.value->>'id' AS athlete_id
+            FROM (
+                SELECT DISTINCT ON (team_id) payload
+                FROM raw.espn_team_roster
+                ORDER BY team_id, fetched_at DESC, id DESC
+            ) r
+            CROSS JOIN LATERAL jsonb_array_elements(r.payload->'athletes') AS a(value)
+            WHERE a.value->>'dateOfBirth' IS NOT NULL
+        )
+        SELECT athlete_id FROM box
+        WHERE athlete_id NOT IN (SELECT athlete_id FROM roster)
+          AND athlete_id NOT IN (SELECT athlete_id FROM raw.espn_athlete)
+        ORDER BY athlete_id
+        """
     ).fetchall()
     return [r[0] for r in rows]

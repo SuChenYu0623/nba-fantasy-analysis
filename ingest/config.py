@@ -13,6 +13,7 @@ class Settings:
     pg_db: str
     pg_test_db: str
     espn_base_url: str
+    espn_core_base_url: str
 
     def dsn(self, db: str | None = None) -> str:
         return (
@@ -38,4 +39,5 @@ def load_settings() -> Settings:
         pg_db=env["PG_DB"],
         pg_test_db=env["PG_TEST_DB"],
         espn_base_url=env["ESPN_BASE_URL"],
+        espn_core_base_url=env["ESPN_CORE_BASE_URL"],
     )
