@@ -109,11 +109,11 @@ def test_load_state_prefers_snapshot_else_preseason(conn, monkeypatch):
     write_values(conn, 2027, pd.DataFrame([{c: 1.0 for c in VALUE_COLUMNS} | {"player_id": p, "rank": i + 1, "method": "g"}
                                            for i, p in enumerate(["a1", "b1"])]), "h")
     pre = moves.load_state(conn, 2027, league, "g", 1.0)
-    assert pre.source == "A 季前預測（2027 季）"
+    assert pre.source == "A 季前預測（2027 季）" and pre.as_of is None
     assert pre.x.loc["a1", "pts"] == pytest.approx(10.0 * 82 / 20)
     _snapshot(conn, date(2026, 11, 3), 10.0)
     mid = moves.load_state(conn, 2027, league, "g", 1.0)
-    assert mid.source == "B 季中快照 2026-11-03"
+    assert mid.source == "B 季中快照 2026-11-03" and mid.as_of == date(2026, 11, 3)
     assert mid.x.loc["a1", "pts"] == pytest.approx(10.0 * 82 / 2)  # end_date >= 11-03：11-08、11-15 兩週
 
 

@@ -5,6 +5,7 @@ from itertools import combinations, product
 
 import numpy as np
 import pandas as pd
+from psycopg.types.json import Jsonb
 
 from analysis import data as wh
 from analysis.categories import CATEGORIES
@@ -27,10 +28,11 @@ class LeagueState:
     variance_scale: float
     source: str
     missing: list[tuple[str, str]]
+    as_of: date | None = None
 
 
 def build_state(proj: pd.DataFrame, dollars: pd.Series, weeks: int, league: League, on_roster: set[str],
-                tau2: dict[str, float], variance_scale: float, source: str) -> LeagueState:
+                tau2: dict[str, float], variance_scale: float, source: str, as_of: date | None = None) -> LeagueState:
     """每類週量 x 以聯盟所有非 IL 球員為命中率基準（spec §4）；自由球員見 spec §3.2。"""
     weekly = weekly_expectation(proj, weeks)
     teams = league.active()
@@ -48,6 +50,7 @@ def build_state(proj: pd.DataFrame, dollars: pd.Series, weeks: int, league: Leag
         variance_scale=variance_scale,
         source=source,
         missing=list(zip(no_projection["player_id"], no_projection["team"])),
+        as_of=as_of,
     )
 
 
@@ -68,7 +71,7 @@ def load_state(conn, season: int, league: League, method: str, variance_scale: f
     player_weeks = wh.load_player_weeks(conn)
     window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
     return build_state(proj, values.set_index("player_id")["dollars"].astype(float), weeks, league, on_roster,
-                       weekly_variance(window), variance_scale, source)
+                       weekly_variance(window), variance_scale, source, as_of)
 
 
 WAIVER_TOP = 20
@@ -98,12 +101,15 @@ def current(state: LeagueState) -> tuple[float, pd.Series]:
     return float(e[0]), pd.Series(cats[0], index=list(CATEGORIES))
 
 
+NO_CATEGORY = "—"
+
+
 def _labels(cats: np.ndarray, base: pd.Series) -> tuple[list[str], list[str]]:
     change = cats - base.to_numpy()
     top, bottom = change.argmax(axis=1), change.argmin(axis=1)
     rows = np.arange(len(change))
-    gain = [CATEGORIES[i] if change[r, i] > 0 else "—" for r, i in zip(rows, top)]
-    loss = [CATEGORIES[i] if change[r, i] < 0 else "—" for r, i in zip(rows, bottom)]
+    gain = [CATEGORIES[i] if change[r, i] > 0 else NO_CATEGORY for r, i in zip(rows, top)]
+    loss = [CATEGORIES[i] if change[r, i] < 0 else NO_CATEGORY for r, i in zip(rows, bottom)]
     return gain, loss
 
 
@@ -203,6 +209,54 @@ def trades(state: LeagueState, top: int = TRADE_TOP, max_dollar_gain: float | No
     for col in ("fill", "drop"):
         out[col] = out[col].astype(object).where(out[col].notna(), None)
     return out
+
+
+@dataclass(frozen=True)
+class Moves:
+    """一次計算的完整結果；報告與資料庫共用（web spec §3）。"""
+    state: LeagueState
+    expected_wins: float
+    category_rates: pd.Series
+    waiver: pd.DataFrame
+    trades: pd.DataFrame
+    near_even: pd.DataFrame
+    rosters_dirty: bool
+
+
+def _category(label: str) -> str | None:
+    return None if label == NO_CATEGORY else label
+
+
+def write_moves(conn, season: int, m: Moves) -> int:
+    """新增一組 moves_* 紀錄（web spec §3.1）：單一 transaction、不刪舊資料；「—」存為 NULL。回傳 run_id。"""
+    s = m.state
+    with conn.transaction():
+        run_id = conn.execute(
+            "INSERT INTO projection.moves_run (season, source, as_of, my_team, variance_scale, expected_wins, "
+            "category_rates, rosters_dirty) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (season, s.source, s.as_of, s.me, float(s.variance_scale), float(m.expected_wins),
+             Jsonb({c: float(v) for c, v in m.category_rates.items()}), m.rosters_dirty),
+        ).fetchone()[0]
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO projection.moves_waiver (run_id, rank, add_id, drop_id, delta, gain_cat, loss_cat) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                [(run_id, i, r.add, r.drop, float(r.delta), _category(r.gain_cat), _category(r.loss_cat))
+                 for i, r in enumerate(m.waiver.itertuples(index=False), start=1)],
+            )
+            cur.executemany(
+                "INSERT INTO projection.moves_trade (run_id, kind, rank, team, give_ids, get_ids, fill_id, drop_id, "
+                "delta, gain_cat, loss_cat, dollar_diff) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                [(run_id, kind, i, r.team, list(r.give), list(r.get), r.fill, r.drop, float(r.delta),
+                  _category(r.gain_cat), _category(r.loss_cat), float(r.dollar_diff))
+                 for kind, df in (("main", m.trades), ("near_even", m.near_even))
+                 for i, r in enumerate(df.itertuples(index=False), start=1)],
+            )
+            cur.executemany(
+                "INSERT INTO projection.moves_missing (run_id, player_id, team) VALUES (%s, %s, %s)",
+                [(run_id, p, team) for p, team in s.missing],
+            )
+    return run_id
 
 
 def _names(ids, names: pd.Series) -> str:

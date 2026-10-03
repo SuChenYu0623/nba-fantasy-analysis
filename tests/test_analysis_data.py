@@ -45,7 +45,8 @@ def test_projection_tables_exist(wh):
     rows = wh.execute(
         "SELECT table_name FROM information_schema.tables WHERE table_schema = 'projection'"
     ).fetchall()
-    assert {r[0] for r in rows} == {"player_projection", "player_value", "player_prior", "inseason_projection", "inseason_value"}
+    assert {r[0] for r in rows} == {"player_projection", "player_value", "player_prior", "inseason_projection", "inseason_value",
+                                    "moves_run", "moves_waiver", "moves_trade", "moves_missing"}
 
 
 def test_load_schedule_and_fantasy_weeks(wh):

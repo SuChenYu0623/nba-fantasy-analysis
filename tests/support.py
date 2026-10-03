@@ -97,5 +97,6 @@ def load_fixtures(conn, scoreboards=(), summaries=(), rosters=(), injuries=(), n
 def truncate_projection(conn) -> None:
     conn.execute(
         "TRUNCATE projection.player_projection, projection.player_value, projection.player_prior, "
-        "projection.inseason_projection, projection.inseason_value"
+        "projection.inseason_projection, projection.inseason_value, "
+        "projection.moves_run, projection.moves_waiver, projection.moves_trade, projection.moves_missing"
     )
