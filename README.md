@@ -59,6 +59,7 @@ venv/bin/pytest
 | 指令 | 作用 |
 |---|---|
 | `venv/bin/nba-analysis backtest` | 跑兩層回測，寫 `docs/backtests/` 報告與 `projections/params.json`（兩者都 commit） |
+| `venv/bin/nba-analysis backtest-inseason` | 季中更新回測，寫 `docs/backtests/` 報告；同時優於兩個基準時才寫入 `params.json` 的 `inseason` 區塊（兩者都 commit） |
 | `venv/bin/nba-analysis review-list --season 2027` | 列出需要人工檢查上場時間的球員（換隊、新秀、出賽過少） |
 | `venv/bin/nba-analysis project --season 2027` | 用 `params.json` ＋ `projections/adjustments.csv` 算預測，並寫入凍結的季前 prior（開季後需 `--force-prior` 才會覆寫） |
 | `venv/bin/nba-analysis value --season 2027` | 算分數、排名、拍賣金額，排名表輸出到 `reports/values_2027.md` |

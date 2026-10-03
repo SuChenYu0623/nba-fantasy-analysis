@@ -8,6 +8,7 @@ from analysis import data as wh
 from analysis import inseason
 from analysis.adjustments import AdjustmentError, load_adjustments
 from analysis.backtest import SEEDS, run_backtest
+from analysis.backtest_inseason import run_backtest_inseason
 from analysis.db import connect
 from analysis.inseason import today_et
 from analysis.inseason_adjustments import InseasonAdjustmentError
@@ -53,6 +54,19 @@ def backtest(seeds: int = typer.Option(SEEDS, help="每個順位的配對種子�
     with connect() as conn:
         params = run_backtest(conn, BACKTEST_DIR, PARAMS_PATH, date.today(), seeds)
     typer.echo(json.dumps(params, indent=2, ensure_ascii=False))
+
+
+@app.command("backtest-inseason")
+def backtest_inseason_cmd() -> None:
+    """季中更新回測：寫 docs/backtests/ 報告；同時優於兩個基準時才更新 params.json 的 inseason 區塊。"""
+    if not PARAMS_PATH.exists():
+        _fail(f"{PARAMS_PATH} 不存在，請先執行 nba-analysis backtest")
+    with connect() as conn:
+        block, passed, report = run_backtest_inseason(conn, BACKTEST_DIR, PARAMS_PATH, date.today())
+    typer.echo(json.dumps(block, indent=2, ensure_ascii=False))
+    if not passed:
+        _fail(f"季中更新未同時優於「只用季前」與「只用本季」，params.json 未更新；見 {report}")
+    typer.echo(f"params.json 已更新 inseason 區塊；報告 → {report}")
 
 
 @app.command("review-list")

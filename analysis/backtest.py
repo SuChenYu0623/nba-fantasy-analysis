@@ -32,12 +32,13 @@ def standardized_rmse(pred, actual, weights) -> float:
     return float(rmse / sd) if sd > 0 else float(rmse)
 
 
-def per_game_errors(proj: pd.DataFrame, games: pd.DataFrame, target_season: int) -> dict[str, float]:
+def per_game_errors(proj: pd.DataFrame, games: pd.DataFrame, target_season: int,
+                    min_minutes: float = EVAL_MINUTES) -> dict[str, float]:
     actual = games[games["season"] == target_season]
     tot = actual.groupby("player_id").sum(numeric_only=True)
     gp = actual.groupby("player_id").size()
     p = proj.set_index("player_id")
-    ids = tot.index[(tot["minutes"] >= EVAL_MINUTES) & tot.index.isin(p.index)]
+    ids = tot.index[(tot["minutes"] >= min_minutes) & tot.index.isin(p.index)]
     tot, gp, p = tot.loc[ids], gp.loc[ids], p.loc[ids]
     errors = {}
     for cat in CATEGORIES:
