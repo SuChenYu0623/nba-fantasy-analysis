@@ -1,5 +1,6 @@
 """Waiver 與交易建議（C spec §3–§5）：以我隊每週對 11 隊的預期勝類數評估。"""
 from dataclasses import dataclass
+from itertools import combinations, product
 
 import numpy as np
 import pandas as pd
@@ -118,3 +119,75 @@ def waiver(state: LeagueState, top: int = WAIVER_TOP) -> pd.DataFrame:
     out = pd.DataFrame({"add": fa, "drop": [mine[j] for j in best], "delta": e.max(axis=1) - base_e,
                         "gain_cat": gain, "loss_cat": loss})
     return out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort").head(top).reset_index(drop=True)
+
+
+TRADE_TOP = 30
+TRADE_COLUMNS = ["team", "give", "get", "fill", "drop", "delta", "gain_cat", "loss_cat", "dollar_diff"]
+
+
+def _best_free_agent(state: LeagueState, opp_mu: np.ndarray, opp_n: np.ndarray) -> str | None:
+    """單獨加入我隊（不丟人）時 ΔE 最大的自由球員（spec §5.2 的 2 換 1 補人）。"""
+    fa = [f for f in state.free_agents if f in state.x.index]
+    if not fa:
+        return None
+    mine = state.teams[state.me]
+    mu = team_amounts(state.x, mine) + state.x.loc[fa].to_numpy(dtype=float)
+    e, _ = _evaluate(state, mu, np.full(len(fa), len(mine) + 1.0), opp_mu, opp_n)
+    return fa[int(e.argmax())]
+
+
+def _candidates(mine: list[str], theirs: list[str], fill: str | None) -> list[dict]:
+    """列舉一個對手的所有交易；1 換 2 展開成每個可丟的我隊球員各一筆（之後每筆交易只留最佳丟人）。"""
+    out = []
+    for g, r in product(mine, theirs):
+        out.append({"give": (g,), "get": (r,), "fill": None, "drop": None})
+    for gs, r in product(combinations(mine, 2), theirs):
+        out.append({"give": gs, "get": (r,), "fill": fill, "drop": None})
+    for g, rs in product(mine, combinations(theirs, 2)):
+        for d in mine:
+            if d != g:
+                out.append({"give": (g,), "get": rs, "fill": None, "drop": d})
+    return out
+
+
+def trades(state: LeagueState, top: int = TRADE_TOP) -> pd.DataFrame:
+    """對每個對手列舉 1 換 1、2 換 1、1 換 2，依我隊 ΔE 排序（spec §5.2）。對手陣容同步更新、不補不丟。"""
+    names, opp_mu, opp_n = _opponents(state)
+    mine = state.teams[state.me]
+    base_e, base_cats = current(state)
+    fill = _best_free_agent(state, opp_mu, opp_n)
+    mu_me, n_me = team_amounts(state.x, mine), float(len(mine))
+
+    rows = dict(zip(state.x.index, state.x.to_numpy(dtype=float)))
+    zero = np.zeros(len(CATEGORIES))
+
+    def amount(ids) -> np.ndarray:
+        return sum((rows.get(i, zero) for i in ids if i is not None), zero)
+
+    frames = []
+    for t, team in enumerate(names):
+        cands = _candidates(mine, state.teams[team], fill)
+        if not cands:
+            continue
+        my_in = [c["get"] + (c["fill"],) for c in cands]
+        my_out = [c["give"] + (c["drop"],) for c in cands]
+        mu = np.array([mu_me + amount(i) - amount(o) for i, o in zip(my_in, my_out)])
+        n = np.array([n_me + sum(p is not None for p in i) - sum(p is not None for p in o) for i, o in zip(my_in, my_out)])
+        team_mu = np.array([opp_mu[t] + amount(c["give"]) - amount(c["get"]) for c in cands])
+        team_n = np.array([opp_n[t] + len(c["give"]) - len(c["get"]) for c in cands], dtype=float)
+        e, cats = _evaluate(state, mu, n, opp_mu, opp_n, t, team_mu, team_n)
+        gain, loss = _labels(cats, base_cats)
+        df = pd.DataFrame(cands).assign(team=team, delta=e - base_e, gain_cat=gain, loss_cat=loss)
+        df["key"] = list(zip(df["give"], df["get"]))
+        df = df.sort_values("delta", ascending=False, kind="mergesort").drop_duplicates("key")
+        frames.append(df)
+    if not frames:
+        return pd.DataFrame(columns=TRADE_COLUMNS)
+    out = pd.concat(frames, ignore_index=True)
+    out["dollar_diff"] = [state.dollars.reindex(list(g)).fillna(0.0).sum() - state.dollars.reindex(list(v)).fillna(0.0).sum()
+                          for g, v in zip(out["get"], out["give"])]
+    out = out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort").head(top)
+    out = out[TRADE_COLUMNS].reset_index(drop=True)
+    for col in ("fill", "drop"):
+        out[col] = out[col].astype(object).where(out[col].notna(), None)
+    return out
