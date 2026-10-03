@@ -153,7 +153,7 @@ Alembic migration `0004`：
 - `nba update` 只在 dbt seed、run、test 都成功時，於 dbt 之後呼叫 `analysis.inseason.run(conn, season, as_of)`。`ingest` 因此 import `analysis`；`analysis` 仍不 import `ingest`。
 - 略過（例行賽以外、該季沒有 `player_prior`、`params.json` 沒有 `inseason` 區塊）：原因寫入 `raw.ingest_run.args.inseason`（成功寫入時同欄記錄結果訊息），不算錯誤。
 - 失敗：錯誤寫入 `raw.ingest_run.errors`，狀態為 `partial`，不阻擋備份。
-- 季中快照之後，`nba update` 另呼叫 `analysis.moves.run`（C 的 waiver 與交易建議，2026-10-03 追加，見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-inseason-moves-web-design.md` §3.2）；季中快照略過或失敗都不影響這一步，結果記在 `args.moves`。
+- 季中快照之後，`nba update` 另呼叫 `analysis.moves.run`（C 的 waiver 與交易建議，12 隊各一組並覆寫 `league.roster`；2026-10-03 追加，見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-inseason-moves-web-design.md` §3.2 與 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-teams-perspective-design.md` §3.2）；季中快照略過或失敗都不影響這一步，結果記在 `args.moves`，寫入時 `counts.moves_run` ＝ 12。
 - 同一個 commit 更新 README（指令表、分層說明）。
 
 ## 9. 架構

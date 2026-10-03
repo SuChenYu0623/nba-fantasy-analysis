@@ -183,7 +183,7 @@ def inseason_cmd(season: int = typer.Option(..., help="目標季（結束年份�
 
 @app.command("moves")
 def moves_cmd(season: int = typer.Option(..., help="目標季（結束年份）")) -> None:
-    """依聯盟名單產出 waiver 與交易建議：新增一組到 projection.moves_*，並寫 reports/moves_YYYY-MM-DD.md。"""
+    """依聯盟名單產出 12 隊的 waiver 與交易建議：每隊新增一組到 projection.moves_*、覆寫 league.roster，並寫我隊的 reports/moves_YYYY-MM-DD.md。"""
     with connect() as conn:
         try:
             result = moves.run(conn, season, PARAMS_PATH, ROSTERS_PATH, LEAGUE_PATH)

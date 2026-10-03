@@ -41,6 +41,10 @@ def count(conn, table: str) -> int:
     return conn.execute(f"SELECT count(*) FROM projection.{table}").fetchone()[0]
 
 
+def roster_count(conn) -> int:
+    return conn.execute("SELECT count(*) FROM league.roster").fetchone()[0]
+
+
 @pytest.fixture
 def env(conn, tmp_path, monkeypatch):
     truncate_projection(conn)
@@ -66,32 +70,42 @@ def env(conn, tmp_path, monkeypatch):
     return conn, params, rosters, league
 
 
-def test_run_writes_one_set(env):
+def test_run_writes_a_set_per_team(env):
     conn, params, rosters, league = env
     result = moves.run(conn, 2027, params, rosters, league)
     m = result.moves
-    assert result.written and len(m.waiver) > 0 and len(m.trades) > 0
-    run_id, source, as_of, my_team, k, e, rates, dirty = conn.execute(
-        "SELECT id, source, as_of, my_team, variance_scale, expected_wins, category_rates, rosters_dirty "
-        "FROM projection.moves_run").fetchone()
-    assert result.message.startswith(f"wrote moves run {run_id} for season 2027 from A 季前預測（2027 季）")
-    assert (source, as_of, my_team, k, dirty) == ("A 季前預測（2027 季）", None, "T00", 2.0, False)
-    assert e == pytest.approx(m.expected_wins) and rates.keys() == set(CATEGORIES)
+    assert result.written and result.runs == 12 and m.state.me == "T00"
+    assert len(m.waiver) > 0 and len(m.trades) > 0
+    assert result.message.startswith("wrote moves for 12 teams for season 2027 from A 季前預測（2027 季）: T00 E = ")
+    rows = conn.execute("SELECT id, team, my_team, source, as_of, variance_scale, expected_wins, category_rates, "
+                        "rosters_dirty, run_at FROM projection.moves_run ORDER BY id").fetchall()
+    assert [r[1] for r in rows] == TEAMS
+    assert {r[2:6] for r in rows} == {("T00", "A 季前預測（2027 季）", None, 2.0)}
+    assert {r[8] for r in rows} == {False} and len({r[9] for r in rows}) == 1
+    by_team = {r[1]: r for r in rows}
+    run_id, mine_e, rates = by_team["T00"][0], by_team["T00"][6], by_team["T00"][7]
+    assert mine_e == pytest.approx(m.expected_wins) and rates.keys() == set(CATEGORIES)
+    assert by_team["T11"][6] > mine_e  # 視角換成 pts 最高的 T11
     waiver = conn.execute("SELECT rank, add_id FROM projection.moves_waiver WHERE run_id = %s ORDER BY rank", (run_id,)).fetchall()
     assert waiver == list(enumerate(m.waiver["add"], start=1))
     kinds = dict(conn.execute("SELECT kind, count(*) FROM projection.moves_trade WHERE run_id = %s GROUP BY kind",
                               (run_id,)).fetchall())
     assert kinds.get("main", 0) == len(m.trades) and kinds.get("near_even", 0) == len(m.near_even)
-    assert conn.execute("SELECT player_id, team FROM projection.moves_missing").fetchall() == [("ghost", "T01")]
+    assert conn.execute("SELECT count(*) FROM projection.moves_trade t JOIN projection.moves_run r ON r.id = t.run_id "
+                        "WHERE t.team = r.team").fetchone() == (0,)  # 不會跟自己交易
+    assert count(conn, "moves_missing") == 12
+    assert conn.execute("SELECT DISTINCT player_id, team FROM projection.moves_missing").fetchall() == [("ghost", "T01")]
+    assert roster_count(conn) == 13
 
 
 def test_runs_coexist_and_record_rosters_dirty(env, monkeypatch):
     conn, params, rosters, league = env
-    first = moves.run(conn, 2027, params, rosters, league)
+    moves.run(conn, 2027, params, rosters, league)
     monkeypatch.setattr(moves, "rosters_dirty", lambda rosters_path, league_path: True)
     moves.run(conn, 2027, params, rosters, league)
-    assert conn.execute("SELECT rosters_dirty FROM projection.moves_run ORDER BY id").fetchall() == [(False,), (True,)]
-    assert count(conn, "moves_waiver") == 2 * len(first.moves.waiver)
+    assert conn.execute("SELECT rosters_dirty, count(*), count(DISTINCT run_at) FROM projection.moves_run "
+                        "GROUP BY rosters_dirty ORDER BY rosters_dirty").fetchall() == [(False, 12, 1), (True, 12, 1)]
+    assert roster_count(conn) == 13
 
 
 def test_run_records_snapshot_as_of(env):
@@ -99,7 +113,70 @@ def test_run_records_snapshot_as_of(env):
     write_snapshot(conn, 2027, date(2026, 11, 3), proj_rows(IDS).assign(games_played=0)[INSEASON_COLUMNS], values(IDS), "h")
     result = moves.run(conn, 2027, params, rosters, league)
     assert result.moves.state.source == "B 季中快照 2026-11-03"
-    assert conn.execute("SELECT as_of FROM projection.moves_run").fetchone() == (date(2026, 11, 3),)
+    assert conn.execute("SELECT DISTINCT as_of, source FROM projection.moves_run").fetchall() == [
+        (date(2026, 11, 3), "B 季中快照 2026-11-03")]
+
+
+def test_run_rewrites_league_roster(env):
+    conn, params, rosters, league = env
+    moves.run(conn, 2027, params, rosters, league)
+    df = pd.read_csv(rosters, dtype=str)
+    df = df[df["player_id"] != "ghost"]
+    df.loc[df["player_id"] == "p00", "slot"] = "BN"
+    df.to_csv(rosters, index=False)
+    moves.run(conn, 2027, params, rosters, league)
+    rows = conn.execute("SELECT team, player_id, slot, is_mine, roster_order, updated_at FROM league.roster ORDER BY roster_order").fetchall()
+    assert [(r[0], r[1], r[4]) for r in rows] == [(t, p, i) for i, (t, p) in enumerate(zip(TEAMS, ROSTERED), start=1)]
+    assert rows[0][2] == "BN" and [r[3] for r in rows] == [True] + [False] * 11
+    latest = conn.execute("SELECT max(run_at) FROM projection.moves_run").fetchone()[0]
+    assert {r[5] for r in rows} == {latest}
+
+
+def test_failed_run_keeps_previous_roster_and_runs(env, monkeypatch):
+    conn, params, rosters, league = env
+    moves.run(conn, 2027, params, rosters, league)
+    df = pd.read_csv(rosters, dtype=str)
+    df[df["player_id"] != "ghost"].to_csv(rosters, index=False)
+    original, calls = moves.write_moves, []
+
+    def flaky(c, season, m, my_team):
+        calls.append(m.state.me)
+        if len(calls) == 5:
+            raise RuntimeError("boom")
+        return original(c, season, m, my_team)
+
+    monkeypatch.setattr(moves, "write_moves", flaky)
+    with pytest.raises(RuntimeError, match="boom"):
+        moves.run(conn, 2027, params, rosters, league)
+    assert count(conn, "moves_run") == 12 and roster_count(conn) == 13
+    assert conn.execute("SELECT count(*) FROM league.roster WHERE player_id = 'ghost'").fetchone() == (1,)
+
+
+def test_run_covers_team_with_only_il_players(env):
+    conn, params, rosters, league = env
+    df = pd.read_csv(rosters, dtype=str)
+    df.loc[df["player_id"] == "p05", "slot"] = "IL"
+    df.to_csv(rosters, index=False)
+    result = moves.run(conn, 2027, params, rosters, league)
+    assert result.runs == 12
+    run_id = conn.execute("SELECT id FROM projection.moves_run WHERE team = 'T05'").fetchone()[0]
+    assert conn.execute("SELECT count(*) FROM projection.moves_trade WHERE run_id = %s", (run_id,)).fetchone() == (0,)
+    assert conn.execute("SELECT count(*) FROM projection.moves_waiver WHERE run_id = %s", (run_id,)).fetchone() == (0,)
+
+
+def test_run_loads_state_once_and_searches_trades_per_team(env, monkeypatch):
+    conn, params, rosters, league = env
+    calls = {"state": 0, "pool": []}
+    load, pool = moves.load_state, moves._trade_pool
+
+    def counting_load(*args):
+        calls["state"] += 1
+        return load(*args)
+
+    monkeypatch.setattr(moves, "load_state", counting_load)
+    monkeypatch.setattr(moves, "_trade_pool", lambda state: calls["pool"].append(state.me) or pool(state))
+    moves.run(conn, 2027, params, rosters, league)
+    assert calls["state"] == 1 and calls["pool"] == TEAMS
 
 
 def test_run_skips_without_league_files_or_moves_block(env):
@@ -111,7 +188,7 @@ def test_run_skips_without_league_files_or_moves_block(env):
     params.write_text(json.dumps({"valuation": {"method": "g"}}))
     r = moves.run(conn, 2027, params, rosters, league)
     assert not r.written and r.message == "skipped: params.json has no moves block; run nba-analysis backtest-moves"
-    assert count(conn, "moves_run") == 0
+    assert count(conn, "moves_run") == 0 and roster_count(conn) == 0
 
 
 def test_run_skips_season_without_projection(env):
@@ -119,7 +196,7 @@ def test_run_skips_season_without_projection(env):
     truncate_projection(conn)
     r = moves.run(conn, 2027, params, rosters, league)
     assert not r.written and r.message.startswith("skipped: ") and "nba-analysis project --season 2027" in r.message
-    assert count(conn, "moves_run") == 0
+    assert count(conn, "moves_run") == 0 and roster_count(conn) == 0
 
 
 def test_run_raises_on_invalid_inputs(env):
@@ -130,7 +207,7 @@ def test_run_raises_on_invalid_inputs(env):
         moves.run(conn, 2027, params, rosters, league)
     with pytest.raises(FileNotFoundError, match="nba-analysis backtest"):
         moves.run(conn, 2027, params.parent / "missing.json", rosters, league)
-    assert count(conn, "moves_run") == 0
+    assert count(conn, "moves_run") == 0 and roster_count(conn) == 0
 
 
 def test_load_moves_params(tmp_path):

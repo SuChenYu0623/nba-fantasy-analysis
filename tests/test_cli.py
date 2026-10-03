@@ -210,14 +210,15 @@ def test_backfill_does_not_run_inseason(env, conn, monkeypatch):
 
 
 def test_update_writes_moves_after_inseason(env, conn, monkeypatch):
-    env["moves_result"] = MovesResult(True, "wrote moves run 5 for season 2027 from A 季前預測（2027 季）: E = 6.10")
+    env["moves_result"] = MovesResult(True, "wrote moves for 12 teams for season 2027 from A 季前預測（2027 季）: IU 信徒 E = 6.10",
+                                      None, 12)
     monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats({"espn_news": 1}, []))
     result = runner.invoke(cli.app, ["update"])
     assert result.exit_code == 0, result.output
     assert len(env["moves"]) == 1 and env["moves"][0][1] == 1  # 季中快照已先執行
-    assert last_run(conn)[2:4] == ("success", {"espn_news": 1, "moves_run": 1})
-    assert last_run(conn)[1]["moves"].startswith("wrote moves run 5")
-    assert "moves: wrote moves run 5" in result.output
+    assert last_run(conn)[2:4] == ("success", {"espn_news": 1, "moves_run": 12})
+    assert last_run(conn)[1]["moves"].startswith("wrote moves for 12 teams")
+    assert "moves: wrote moves for 12 teams" in result.output
     assert env["backup"] == 1
 
 
@@ -245,13 +246,13 @@ def test_update_moves_failure_is_partial_and_still_backs_up(env, conn, monkeypat
 
 def test_update_runs_moves_after_inseason_failure(env, conn, monkeypatch):
     env["inseason_raise"] = RuntimeError("boom")
-    env["moves_result"] = MovesResult(True, "wrote moves run 6 for season 2027 from A 季前預測（2027 季）: E = 6.10")
+    env["moves_result"] = MovesResult(True, "wrote moves for 12 teams for season 2027 from A 季前預測（2027 季）: IU 信徒 E = 6.10", None, 12)
     monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
     result = runner.invoke(cli.app, ["update"])
     assert result.exit_code == 1
     args, status, counts, errors = last_run(conn)[1:5]
     assert status == "partial" and [e["table"] for e in errors] == ["inseason"]
-    assert counts == {"moves_run": 1} and args["moves"].startswith("wrote moves run 6")
+    assert counts == {"moves_run": 12} and args["moves"].startswith("wrote moves for 12 teams")
     assert env["backup"] == 1
 
 

@@ -74,14 +74,15 @@ def test_moves_command_writes_db_and_report(monkeypatch, tmp_path):
 
     def fake_run(conn, season, params_path, rosters_path, league_path):
         seen.update(season=season, paths=(params_path, rosters_path, league_path))
-        return moves.RunResult(True, "wrote moves run 7 for season 2027", m)
+        return moves.RunResult(True, "wrote moves for 12 teams for season 2027 from B 季中快照 2026-11-03: A E = 5.50", m, 12)
 
     _cli_env(monkeypatch, tmp_path, fake_run)
     result = runner.invoke(cli.app, ["moves", "--season", "2027"])
     assert result.exit_code == 0, result.output
     assert seen == {"season": 2027, "paths": (cli.PARAMS_PATH, cli.ROSTERS_PATH, cli.LEAGUE_PATH)}
-    assert "Foxtrot" in (tmp_path / "moves_2026-11-04.md").read_text()
-    assert "wrote moves run 7" in result.output and "每週預期勝類數" in result.output
+    report = (tmp_path / "moves_2026-11-04.md").read_text()
+    assert "Foxtrot" in report and "- 我隊：A" in report
+    assert "wrote moves for 12 teams" in result.output and "每週預期勝類數" in result.output
 
 
 def test_moves_command_fails_on_skip_or_error_without_report(monkeypatch, tmp_path):

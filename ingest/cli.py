@@ -122,7 +122,7 @@ def _update_inseason(conn: psycopg.Connection, stats: RunStats, today: date) -> 
 
 
 def _update_moves(conn: psycopg.Connection, stats: RunStats, today: date) -> bool:
-    """重算 waiver 與交易建議並寫入 projection.moves_*（不產 markdown 報告）。回傳是否失敗；失敗不阻擋備份。"""
+    """重算 12 隊的 waiver 與交易建議並寫入 projection.moves_* 與 league.roster（不產 markdown 報告）。回傳是否失敗；失敗不阻擋備份。"""
     try:
         result = analysis_moves.run(conn, analysis_inseason.season_of(today), PARAMS_PATH, ROSTERS_PATH, LEAGUE_PATH)
         conn.commit()
@@ -133,7 +133,7 @@ def _update_moves(conn: psycopg.Connection, stats: RunStats, today: date) -> boo
     typer.echo(f"moves: {result.message}")
     stats.notes["moves"] = result.message
     if result.written:
-        stats.counts["moves_run"] = 1
+        stats.counts["moves_run"] = result.runs
     return False
 
 

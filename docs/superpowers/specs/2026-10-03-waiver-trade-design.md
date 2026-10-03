@@ -28,6 +28,7 @@
 | 交易組合 | 1 換 1、2 換 1、1 換 2 |
 | 佔優限制 | 不限制；金額差只列為參考欄位 |
 | 執行方式 | 手動指令；2026-10-03 起 `nba update` 也會在季中快照後自動執行（只寫資料庫，見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-inseason-moves-web-design.md` §3.2） |
+| 視角 | 2026-10-03 起每次執行 12 隊各算一次並全部存入資料庫（`moves_run.team` 為視角隊伍）；報告只寫我隊（見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-teams-perspective-design.md` §3.2） |
 | 驗證 | 用歷史逐週資料做勝率校準（§6） |
 
 ## 3. 輸入
@@ -94,7 +95,7 @@
 5. 接近等值的交易（金額差 ≤ +$5）：欄位同上。
 6. 名單上找不到預測的球員，附所屬隊名。
 
-指令：`nba-analysis moves --season 2027`。同一份結果也新增一組到 `projection.moves_*`（2026-10-03 追加，設計見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-inseason-moves-web-design.md` §3.1）。
+指令：`nba-analysis moves --season 2027`。報告只寫我隊。資料庫方面，12 隊各新增一組到 `projection.moves_*`（`team` 為視角隊伍，12 組在同一個 transaction 寫入、共用 `run_at`），並把 `rosters.csv` 現況整表覆寫到 `league.roster`（`roster_order` 為名單檔列序；2026-10-03 追加，設計見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-inseason-moves-web-design.md` §3.1 與 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-teams-perspective-design.md` §3）。
 
 ## 6. 勝率校準驗證
 
@@ -122,7 +123,7 @@ league/
 analysis/
 ├── league.py            # 新：讀取與驗證名單，整表覆寫到 league.roster（write_roster；roster_order 為名單檔列序）
 ├── matchup.py           # 新：§4 每類勝率與預期勝類數
-├── moves.py             # 新：§5 waiver／交易搜尋與報告，並寫入 projection.moves_*（run、write_moves）
+├── moves.py             # 新：§5 waiver／交易搜尋與報告；12 隊各算一次並寫入 projection.moves_*（run、write_moves）
 ├── backtest_moves.py    # 新：§6 校準
 └── cli.py               # 改：moves、backtest-moves 指令（moves 是 moves.run 的薄包裝）
 ```

@@ -1,8 +1,8 @@
-"""Waiver 與交易建議（C spec §3–§5）：以我隊每週對 11 隊的預期勝類數評估。"""
+"""Waiver 與交易建議（C spec §3–§5）：以某隊每週對 11 隊的預期勝類數評估；每次執行 12 隊各算一次（teams spec §3.2）。"""
 import json
 import math
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from itertools import combinations, product
 from pathlib import Path
@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 from analysis import data as wh
 from analysis.categories import CATEGORIES
 from analysis.inseason import remaining_weeks
-from analysis.league import League, load_league
+from analysis.league import League, load_league, write_roster
 from analysis.matchup import expected_wins, team_amounts, win_probs
 from analysis.projection import TRAIN_SEASONS
 from analysis.store import read_latest_snapshot, read_projection, read_values
@@ -315,9 +315,11 @@ def render_report(m: Moves, names: pd.Series, run_date: date) -> str:
 
 @dataclass(frozen=True)
 class RunResult:
+    """moves 為使用者隊伍的結果（報告用）；runs 為寫入的 moves_run 組數。"""
     written: bool
     message: str
     moves: Moves | None = None
+    runs: int = 0
 
 
 def load_moves_params(path: Path) -> tuple[str, float | None]:
@@ -349,7 +351,9 @@ def rosters_dirty(rosters_path: Path, league_path: Path) -> bool:
 
 
 def run(conn, season: int, params_path: Path, rosters_path: Path, league_path: Path) -> RunResult:
-    """算 waiver 與交易建議並新增一組 moves_*（web spec §3.2）；`nba-analysis moves` 與 `nba update` 共用。
+    """算 12 隊的 waiver 與交易建議並各新增一組 moves_*（teams spec §3.2）；`nba-analysis moves` 與 `nba update` 共用。
+    LeagueState 只建一次（球員週量、自由球員、τ² 各隊共用），每隊換視角各算一次；名單整表覆寫到 league.roster，
+    與 12 組結果在同一個 transaction 寫入（共用 run_at）。
     名單檔、league.json、params.json 的 moves 區塊或該季預測不存在時回傳略過原因；其他問題直接拋出。"""
     for path in (rosters_path, league_path):
         if not path.exists():
@@ -363,6 +367,12 @@ def run(conn, season: int, params_path: Path, rosters_path: Path, league_path: P
         state = load_state(conn, season, league, method, variance_scale, players)
     except NoProjectionError as exc:
         return RunResult(False, f"skipped: {exc}")
-    m = compute(state, rosters_dirty(rosters_path, league_path))
-    run_id = write_moves(conn, season, m, league.my_team)
-    return RunResult(True, f"wrote moves run {run_id} for season {season} from {state.source}: E = {m.expected_wins:.2f}", m)
+    dirty = rosters_dirty(rosters_path, league_path)
+    results = [compute(replace(state, me=team), dirty) for team in state.teams]
+    with conn.transaction():
+        write_roster(conn, league)
+        for m in results:
+            write_moves(conn, season, m, league.my_team)
+    mine = next(m for m in results if m.state.me == league.my_team)
+    return RunResult(True, f"wrote moves for {len(results)} teams for season {season} from {state.source}: "
+                           f"{league.my_team} E = {mine.expected_wins:.2f}", mine, len(results))
