@@ -3,10 +3,11 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
+from analysis.categories import CATEGORIES
 from analysis.projection import PRIOR_COLUMNS, PROJECTION_COLUMNS
 from analysis.store import (
-    INSEASON_COLUMNS, params_hash, read_prior, read_projection, write_prior, write_projection, write_snapshot,
-    write_values,
+    INSEASON_COLUMNS, params_hash, read_prior, read_projection, read_values, write_prior, write_projection,
+    write_snapshot, write_values,
 )
 from analysis.valuation import VALUE_COLUMNS
 from tests.support import truncate_projection
@@ -33,10 +34,22 @@ def test_write_and_read_projection_overwrites_season(conn):
 
 def test_write_values(conn):
     truncate_projection(conn)
-    values = pd.DataFrame([{c: 0.5 for c in VALUE_COLUMNS} | {"player_id": "1", "rank": 1, "method": "g"}])
+    values = pd.DataFrame([{c: 0.5 for c in VALUE_COLUMNS} | {"player_id": "1", "rank": 1, "method": "g",
+                                                              "per_game_total": 0.25, "per_game_rank": 3}])
     write_values(conn, 2027, values, "h")
     write_values(conn, 2027, values, "h")
     assert conn.execute("SELECT count(*), max(rank) FROM projection.player_value").fetchone() == (1, 1)
+    back = read_values(conn, 2027, "g")
+    assert back[["per_game_total", "per_game_rank"]].values.tolist() == [[0.25, 3]]
+
+
+def test_read_values_accepts_rows_without_per_game(conn):
+    truncate_projection(conn)
+    zeros = ", ".join(["0"] * len(CATEGORIES))
+    conn.execute(f"INSERT INTO projection.player_value (season, method, player_id, {', '.join(CATEGORIES)}, total, rank, "
+                 f"dollars, params_hash) VALUES (2027, 'g', '1', {zeros}, 0.5, 1, 30, 'h')")
+    back = read_values(conn, 2027, "g")
+    assert back["dollars"].tolist() == [30.0] and back["per_game_rank"].isna().all()
 
 
 def _prior(value: float) -> pd.DataFrame:
@@ -62,7 +75,8 @@ def test_write_and_read_prior_overwrites_season(conn):
 def _snapshot_rows(minutes: float):
     proj = pd.DataFrame([{c: 1.0 for c in INSEASON_COLUMNS} | {"player_id": "1", "position": "G", "adjusted": False,
                                                                 "minutes": minutes, "games_played": 3}])
-    values = pd.DataFrame([{c: 0.5 for c in VALUE_COLUMNS} | {"player_id": "1", "rank": 1, "method": "g"}])
+    values = pd.DataFrame([{c: 0.5 for c in VALUE_COLUMNS} | {"player_id": "1", "rank": 1, "method": "g",
+                                                              "per_game_total": 0.5, "per_game_rank": 1}])
     return proj, values
 
 
@@ -75,4 +89,4 @@ def test_snapshot_same_day_overwrites_other_days_kept(conn):
         "SELECT as_of, minutes, games_played FROM projection.inseason_projection ORDER BY as_of"
     ).fetchall()
     assert rows == [(date(2026, 11, 1), 30.0, 3), (date(2026, 11, 2), 32.0, 3)]
-    assert conn.execute("SELECT count(*) FROM projection.inseason_value").fetchone() == (2,)
+    assert conn.execute("SELECT count(*), count(per_game_rank) FROM projection.inseason_value").fetchone() == (2, 2)

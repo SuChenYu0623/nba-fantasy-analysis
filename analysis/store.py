@@ -9,7 +9,7 @@ from analysis.categories import CATEGORIES
 from analysis.projection import PRIOR_COLUMNS, PROJECTION_COLUMNS
 
 INSEASON_COLUMNS = [*PROJECTION_COLUMNS, "games_played"]
-VALUE_FIELDS = ["player_id", *CATEGORIES, "total", "rank", "dollars"]
+VALUE_FIELDS = ["player_id", *CATEGORIES, "total", "rank", "dollars", "per_game_total", "per_game_rank"]
 
 
 def params_hash(*paths: Path) -> str:

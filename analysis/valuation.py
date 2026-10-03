@@ -92,6 +92,15 @@ def value_players(proj: pd.DataFrame, weeks: int, method: str, tau2: dict[str, f
     return out.reset_index()[VALUE_COLUMNS]
 
 
+def add_per_game(values: pd.DataFrame, proj: pd.DataFrame, weeks: int, method: str,
+                 tau2: dict[str, float] | None = None) -> pd.DataFrame:
+    """每場價值（teams spec §3.3）：同一份預測、每位球員 games 設為 weeks（每週 1 場），同方法同 τ² 再估一次，
+    total、rank 存為 per_game_total、per_game_rank；不算金額。"""
+    per_game = value_players(proj.assign(games=float(weeks)), weeks, method, tau2).set_index("player_id")
+    return values.assign(per_game_total=values["player_id"].map(per_game["total"]),
+                         per_game_rank=values["player_id"].map(per_game["rank"]))
+
+
 def weekly_variance(player_weeks: pd.DataFrame, min_weeks: int = MIN_WEEKS) -> dict[str, float]:
     """每週隨機起伏 τ²：以「同一季出賽 ≥ min_weeks 週」的球員季為代理球員池，取週間變異的平均。"""
     w = player_weeks.copy()

@@ -1,6 +1,7 @@
 from contextlib import nullcontext
 from datetime import date
 
+import numpy as np
 import pandas as pd
 from typer.testing import CliRunner
 
@@ -83,6 +84,30 @@ def test_value_writes_nothing_when_dollar_check_fails(monkeypatch, conn, tmp_pat
     assert result.exit_code == 1
     assert "dollars sum to" in result.output
     assert conn.execute("SELECT count(*) FROM projection.player_value").fetchone() == (0,)
+
+
+def test_value_writes_per_game_columns(monkeypatch, conn, tmp_path):
+    truncate_projection(conn)
+    use_db(monkeypatch, conn, tmp_path)
+    rng = np.random.default_rng(0)
+    ids = [f"p{i:03d}" for i in range(200)]
+    proj = pd.DataFrame({"player_id": ids, "games": np.linspace(0, 82, 200)})
+    for c in ("fga", "fta", "tpa", "pts", "reb", "ast", "stl", "blk", "tov"):
+        proj[c] = rng.uniform(0.5, 10.0, 200)
+    proj["fgm"] = proj["fga"] * rng.uniform(0.4, 0.55, 200)
+    proj["ftm"] = proj["fta"] * rng.uniform(0.6, 0.9, 200)
+    proj["tpm"] = proj["tpa"] * rng.uniform(0.3, 0.4, 200)
+    proj["dd_rate"] = rng.uniform(0, 0.5, 200)  # 命中率與雙十率要有個別差異，否則估值球員池不收斂
+    monkeypatch.setattr(cli, "read_projection", lambda c, s: proj)
+    monkeypatch.setattr(cli.wh, "load_week_counts", lambda c: {2027: 20})
+    monkeypatch.setattr(cli.wh, "load_player_weeks", lambda c: pd.DataFrame({"season": [2026]}))
+    monkeypatch.setattr(cli.wh, "load_players", lambda c: pd.DataFrame({"player_id": ids, "display_name": ids}))
+    monkeypatch.setattr(cli, "REPORTS_DIR", tmp_path)
+    result = runner.invoke(cli.app, ["value", "--season", "2027"])
+    assert result.exit_code == 0, result.output
+    ranks = conn.execute("SELECT per_game_rank FROM projection.player_value WHERE season = 2027 "
+                         "AND per_game_total IS NOT NULL ORDER BY per_game_rank").fetchall()
+    assert [r[0] for r in ranks] == list(range(1, 201))
 
 
 PROJ = pd.DataFrame([{c: 1.0 for c in PROJECTION_COLUMNS} | {"player_id": "1", "position": "G", "adjusted": False}])

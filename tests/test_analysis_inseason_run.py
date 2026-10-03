@@ -75,6 +75,8 @@ def test_writes_snapshot_for_roster_pool_and_overwrites_same_day(env):
     count = conn.execute("SELECT count(*) FROM projection.inseason_projection WHERE as_of = %s", (OPEN + timedelta(days=3),)).fetchone()
     assert count == (N - 1,)
     assert conn.execute("SELECT count(*), sum(dollars) FROM projection.inseason_value").fetchone() == (N - 1, pytest.approx(2400))
+    assert conn.execute("SELECT count(per_game_total), min(per_game_rank), max(per_game_rank) "
+                        "FROM projection.inseason_value").fetchone() == (N - 1, 1, N - 1)
 
 
 def test_adjusted_off_roster_player_joins_pool(env):

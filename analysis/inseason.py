@@ -14,7 +14,7 @@ from analysis.categories import STAT_COLUMNS
 from analysis.inseason_adjustments import active_adjustments, load_inseason_adjustments
 from analysis.projection import PCT_STATS, RATE_STATS, TARGET_PREFIX, TRAIN_SEASONS, position_group, primary_positions
 from analysis.store import INSEASON_COLUMNS, params_hash, read_prior, write_snapshot
-from analysis.valuation import check_dollars, value_players, weekly_variance
+from analysis.valuation import add_per_game, check_dollars, value_players, weekly_variance
 
 ET = ZoneInfo("America/New_York")
 SEASON_START_MONTH = 7
@@ -204,7 +204,9 @@ def run(conn, season: int, as_of: date, params_path: Path, adjustments_path: Pat
     player_weeks = wh.load_player_weeks(conn)
     window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
     tau2 = weekly_variance(window) if method == "g" else None
-    values = value_players(proj, remaining_weeks(wh.load_fantasy_weeks(conn), season, as_of), method, tau2)
+    weeks = remaining_weeks(wh.load_fantasy_weeks(conn), season, as_of)
+    values = value_players(proj, weeks, method, tau2)
     check_dollars(values)
+    values = add_per_game(values, proj, weeks, method, tau2)
     write_snapshot(conn, season, as_of, proj, values, params_hash(params_path, adjustments_path))
     return RunResult(True, f"wrote {len(proj)} players for season {season} as of {as_of}", len(proj))

@@ -110,3 +110,34 @@ def test_pool_non_convergence_raises(monkeypatch):
     monkeypatch.setattr(va, "MAX_POOL_ITERATIONS", 1)
     with pytest.raises(ValueError, match="did not converge"):
         va.value_players(p, 25, "z")
+
+
+def test_per_game_value_ignores_games():
+    p = proj(200)
+    p.loc[1, list(STATS)] = p.loc[0, list(STATS)].to_numpy()
+    p.loc[1, "games"] = 35.0
+    values = va.add_per_game(va.value_players(p, 25, "z"), p, 25, "z").set_index("player_id")
+    assert values.loc["p000", "per_game_total"] == values.loc["p001", "per_game_total"]
+    assert values.loc["p001", "per_game_rank"] == values.loc["p000", "per_game_rank"] + 1
+    assert values.loc["p000", "rank"] != values.loc["p001", "rank"]
+
+
+def test_per_game_value_is_one_game_per_week():
+    p = proj(200)
+    p["games"] = np.linspace(0, 82, 200)
+    values = va.add_per_game(va.value_players(p, 25, "z"), p, 25, "z")
+    assert list(values.columns) == [*va.VALUE_COLUMNS, "per_game_total", "per_game_rank"]
+    one = va.value_players(p.assign(games=1.0), 1, "z").set_index("player_id")
+    by_id = values.set_index("player_id")
+    pd.testing.assert_series_equal(by_id["per_game_total"], one["total"].reindex(by_id.index), check_names=False)
+    assert sorted(values["per_game_rank"]) == list(range(1, 201))
+
+
+def test_zero_games_star_keeps_per_game_rank():
+    p = proj(200)
+    p.loc[0, ["pts", "reb", "ast", "stl", "blk"]] = 30.0
+    p.loc[0, "games"] = 0.0
+    tau2 = dict.fromkeys(CATEGORIES, 1.0)
+    values = va.add_per_game(va.value_players(p, 25, "g", tau2), p, 25, "g", tau2).set_index("player_id")
+    assert values.loc["p000", "rank"] > 156 and values.loc["p000", "dollars"] == 0
+    assert values.loc["p000", "per_game_rank"] == 1

@@ -53,10 +53,15 @@ def test_rostered_player_without_projection_is_zero_and_listed():
     assert "ghost" not in state.x.index
 
 
+def value_rows(ids) -> pd.DataFrame:
+    return pd.DataFrame([{c: 1.0 for c in VALUE_COLUMNS} | {"player_id": p, "rank": i + 1, "method": "g",
+                                                            "per_game_total": 1.0, "per_game_rank": i + 1}
+                         for i, p in enumerate(ids)])
+
+
 def _snapshot(conn, as_of, pts):
     proj = proj_rows(["a1"], pts=pts).assign(games_played=0)[INSEASON_COLUMNS]
-    values = pd.DataFrame([{c: 1.0 for c in VALUE_COLUMNS} | {"player_id": "a1", "rank": 1, "method": "g"}])
-    write_snapshot(conn, 2027, as_of, proj, values, "h")
+    write_snapshot(conn, 2027, as_of, proj, value_rows(["a1"]), "h")
 
 
 def test_latest_snapshot_is_used(conn):
@@ -94,8 +99,7 @@ def test_load_state_scales_tau2(conn, monkeypatch):
     _load_env(monkeypatch, 4)
     league = league_of({"A": [("a1", "PG")], "B": [("b1", "PG")]})
     write_projection(conn, 2027, proj_rows(["a1", "b1"]), "h")
-    write_values(conn, 2027, pd.DataFrame([{c: 1.0 for c in VALUE_COLUMNS} | {"player_id": p, "rank": i + 1, "method": "g"}
-                                           for i, p in enumerate(["a1", "b1"])]), "h")
+    write_values(conn, 2027, value_rows(["a1", "b1"]), "h")
     state = moves.load_state(conn, 2027, league, "g", 3.0, wh.load_players(conn))
     assert (state.tau2 == 3.0).all() and state.variance_scale == 3.0
 
@@ -106,8 +110,7 @@ def test_load_state_prefers_snapshot_else_preseason(conn, monkeypatch):
     league = league_of({"A": [("a1", "PG")], "B": [("b1", "PG")]})
     proj = proj_rows(["a1", "b1"])
     write_projection(conn, 2027, proj, "h")
-    write_values(conn, 2027, pd.DataFrame([{c: 1.0 for c in VALUE_COLUMNS} | {"player_id": p, "rank": i + 1, "method": "g"}
-                                           for i, p in enumerate(["a1", "b1"])]), "h")
+    write_values(conn, 2027, value_rows(["a1", "b1"]), "h")
     pre = moves.load_state(conn, 2027, league, "g", 1.0, wh.load_players(conn))
     assert pre.source == "A 季前預測（2027 季）" and pre.as_of is None
     assert pre.x.loc["a1", "pts"] == pytest.approx(10.0 * 82 / 20)

@@ -333,6 +333,8 @@ docs/backtests/               # 回測報告（commit）
 
 每次執行覆寫該季（`player_value` 另依方法）的結果；`params_hash` 為 `params.json` 與 `adjustments.csv` 內容的雜湊，記錄產出依據。
 
+每場價值（2026-10-03 追加，見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-teams-perspective-design.md` §3.3）：估值後以同一份預測、每位球員 `games` 設為該季週數（每週 1 場），同方法、同 τ² 再跑一次估值，`total`、`rank` 存為 `per_game_total`、`per_game_rank`，不算金額；用來避免場數不確定的球員只看整季排名被誤判。`value` 寫入時一律填值；只有 migration `0006` 之前的舊資料為 NULL。
+
 ### 6.3 指令
 
 | 指令 | 作用 |
@@ -341,7 +343,7 @@ docs/backtests/               # 回測報告（commit）
 | `nba-analysis backtest` | 第 1 層 64 組 ＋ 第 2 層模擬；寫 `docs/backtests/YYYY-MM-DD-backtest.md` 與 `projections/params.json` |
 | `nba-analysis review-list --season N` | 列出需要人工檢查上場時間的球員 |
 | `nba-analysis project --season N` | 用 `params.json` ＋ `adjustments.csv` 算預測，寫 `player_projection`；只包含目前在名單上或在該季調整檔裡的球員（§4.3；回測使用訓練窗口內所有球員） |
-| `nba-analysis value --season N` | 算分數、排名、金額，寫 `player_value`，並輸出排名表到 `reports/values_{N}.md`（gitignore） |
+| `nba-analysis value --season N` | 算分數、整季排名、每場排名（§6.2）、金額，寫 `player_value`，並輸出排名表到 `reports/values_{N}.md`（gitignore） |
 
 ### 6.4 回測報告內容
 

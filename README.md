@@ -63,8 +63,8 @@ venv/bin/pytest
 | `venv/bin/nba-analysis backtest-moves` | 勝率模型校準（隨機聯盟 × 歷史逐週資料）並選波動倍數 k，報告寫到 `docs/backtests/`；通過時把 `moves.variance_scale` 寫入 `params.json`（兩者都 commit） |
 | `venv/bin/nba-analysis review-list --season 2027` | 列出需要人工檢查上場時間的球員（換隊、新秀、出賽過少） |
 | `venv/bin/nba-analysis project --season 2027` | 用 `params.json` ＋ `projections/adjustments.csv` 算預測，並寫入凍結的季前 prior（開季後只更新 `player_projection`、保留 prior；加 `--force-prior` 才覆寫 prior） |
-| `venv/bin/nba-analysis value --season 2027` | 算分數、排名、拍賣金額，排名表輸出到 `reports/values_2027.md` |
-| `venv/bin/nba-analysis inseason --season 2027 [--as-of YYYY-MM-DD]` | 產生當日（或指定日）季中快照：剩餘賽季預測與估值。`nba update` 會自動執行 |
+| `venv/bin/nba-analysis value --season 2027` | 算分數、整季排名、每場排名（所有球員出賽場數視為相同，不算金額）、拍賣金額，寫入 `projection.player_value`，排名表輸出到 `reports/values_2027.md` |
+| `venv/bin/nba-analysis inseason --season 2027 [--as-of YYYY-MM-DD]` | 產生當日（或指定日）季中快照：剩餘賽季預測與估值（含每場排名）。`nba update` 會自動執行 |
 | `venv/bin/nba-analysis moves --season 2027` | 依 `league/rosters.csv` 產出 waiver 與交易建議，寫到 `reports/moves_YYYY-MM-DD.md`，同一份結果新增一組到 `projection.moves_run`／`moves_waiver`／`moves_trade`／`moves_missing`（舊結果保留）；交易分兩張表：全部交易（每個對象、收到組合只留最佳一筆）與金額差 ≤ +$5 的接近等值交易；`nba update` 會自動執行（只寫資料庫，不產報告） |
 
 聯盟名單寫在 `league/rosters.csv`（`team`、`player_id`、`name`、`yahoo_positions`、`slot`），我隊隊名寫在 `league/league.json`。名單有異動時直接修改並 commit；`slot` 為 `IL` 的球員不計入戰力。評估標準是我隊每週對 11 隊的預期勝類數（設計：`docs/superpowers/specs/2026-10-03-waiver-trade-design.md`）。

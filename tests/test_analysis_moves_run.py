@@ -32,7 +32,8 @@ def proj_rows(ids) -> pd.DataFrame:
 
 
 def values(ids) -> pd.DataFrame:
-    return pd.DataFrame([{c: 1.0 for c in VALUE_COLUMNS} | {"player_id": p, "rank": i + 1, "method": "g", "dollars": 30.0 - i}
+    return pd.DataFrame([{c: 1.0 for c in VALUE_COLUMNS} | {"player_id": p, "rank": i + 1, "method": "g", "dollars": 30.0 - i,
+                                                            "per_game_total": 1.0, "per_game_rank": i + 1}
                          for i, p in enumerate(ids)])
 
 
