@@ -10,7 +10,9 @@ from alembic.config import Config
 
 from analysis import inseason as analysis_inseason
 from analysis import moves as analysis_moves
-from analysis.cli import INSEASON_ADJUSTMENTS_PATH, LEAGUE_PATH, PARAMS_PATH, ROSTERS_PATH
+from analysis import weekly as analysis_weekly
+from analysis.cli import (INSEASON_ADJUSTMENTS_PATH, LEAGUE_PATH, PARAMS_PATH, ROSTERS_PATH, SCHEDULE_PATH,
+                          WEEKS_PATH)
 from ingest import pipeline
 from ingest.backup import backup_db
 from ingest.config import load_settings
@@ -41,7 +43,7 @@ def backfill(season: int = typer.Option(..., help="結束年份，例如 2026 �
 
 @app.command()
 def update() -> None:
-    """每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照 → waiver 與交易建議 → 備份。"""
+    """每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照 → waiver 與交易建議 → 每週對戰 → 備份。"""
     today = pipeline.today_et()
     code = _run("update", {"today": today.isoformat()}, lambda conn, client: pipeline.update(conn, client, today),
                 backup=True, after_dbt=lambda conn, stats: _after_dbt(conn, stats, today))
@@ -98,11 +100,12 @@ def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool,
 
 
 def _after_dbt(conn: psycopg.Connection, stats: RunStats, today: date) -> bool:
-    """dbt 後依序產生季中快照與 waiver／交易建議，兩步各自隔離錯誤；季中快照略過或失敗仍會重算建議
-    （web spec 2026-10-03-inseason-moves-web-design §3.2）。回傳是否有任一步失敗。"""
+    """dbt 後依序產生季中快照、waiver／交易建議與每週對戰，各步各自隔離錯誤；前一步略過或失敗仍會執行後面的步驟
+    （web spec 2026-10-03-inseason-moves-web-design §3.2、D spec 2026-10-04-weekly-matchup-design §5.2）。回傳是否有任一步失敗。"""
     inseason_failed = _update_inseason(conn, stats, today)
     moves_failed = _update_moves(conn, stats, today)
-    return inseason_failed or moves_failed
+    matchup_failed = _update_matchup(conn, stats, today)
+    return inseason_failed or moves_failed or matchup_failed
 
 
 def _update_inseason(conn: psycopg.Connection, stats: RunStats, today: date) -> bool:
@@ -134,6 +137,23 @@ def _update_moves(conn: psycopg.Connection, stats: RunStats, today: date) -> boo
     stats.notes["moves"] = result.message
     if result.written:
         stats.counts["moves_run"] = result.runs
+    return False
+
+
+def _update_matchup(conn: psycopg.Connection, stats: RunStats, today: date) -> bool:
+    """重算本週 12 隊的對戰、先發與 streaming 並寫入 projection.matchup_* 與 league.roster（不印摘要）。回傳是否失敗；失敗不阻擋備份。"""
+    try:
+        result = analysis_weekly.run(conn, analysis_inseason.season_of(today), today, PARAMS_PATH, ROSTERS_PATH,
+                                     LEAGUE_PATH, WEEKS_PATH, SCHEDULE_PATH, INSEASON_ADJUSTMENTS_PATH)
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        stats.errors.append({"table": "matchup", "key": today.isoformat(), "url": None, "error": repr(exc)})
+        return True
+    typer.echo(f"matchup: {result.message}")
+    stats.notes["matchup"] = result.message
+    if result.written:
+        stats.counts["matchup_run"] = 1
     return False
 
 

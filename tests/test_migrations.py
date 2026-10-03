@@ -72,3 +72,33 @@ def test_0006_backfills_moves_team_and_downgrades(conn, settings, test_db):
     finally:
         command.upgrade(cfg, "head")
     assert conn.execute("SELECT team, my_team FROM projection.moves_run").fetchall() == [("IU 信徒", "IU 信徒")]
+
+
+def test_matchup_tables(conn):
+    cols = conn.execute(
+        "SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns "
+        "WHERE table_schema = 'projection' AND table_name LIKE 'matchup%' ORDER BY table_name, ordinal_position"
+    ).fetchall()
+    assert cols == [
+        ("matchup_category", "run_id", "bigint", "NO"), ("matchup_category", "team", "text", "NO"),
+        ("matchup_category", "category", "text", "NO"), ("matchup_category", "actual", "double precision", "YES"),
+        ("matchup_category", "projected", "double precision", "YES"),
+        ("matchup_category", "win_prob", "double precision", "YES"),
+        ("matchup_lineup", "run_id", "bigint", "NO"), ("matchup_lineup", "team", "text", "NO"),
+        ("matchup_lineup", "game_date", "date", "NO"), ("matchup_lineup", "player_id", "text", "NO"),
+        ("matchup_lineup", "slot", "text", "NO"), ("matchup_lineup", "recommended", "boolean", "NO"),
+        ("matchup_run", "id", "bigint", "NO"), ("matchup_run", "season", "integer", "NO"),
+        ("matchup_run", "week", "integer", "NO"), ("matchup_run", "week_start", "date", "NO"),
+        ("matchup_run", "week_end", "date", "NO"), ("matchup_run", "run_at", "timestamp with time zone", "NO"),
+        ("matchup_run", "as_of", "date", "NO"), ("matchup_run", "source", "text", "NO"),
+        ("matchup_run", "my_team", "text", "NO"), ("matchup_run", "variance_scale", "double precision", "NO"),
+        ("matchup_run", "rosters_dirty", "boolean", "NO"),
+        ("matchup_stream", "run_id", "bigint", "NO"), ("matchup_stream", "team", "text", "NO"),
+        ("matchup_stream", "rank", "integer", "NO"), ("matchup_stream", "add_id", "text", "NO"),
+        ("matchup_stream", "drop_id", "text", "NO"), ("matchup_stream", "add_games", "integer", "NO"),
+        ("matchup_stream", "delta", "double precision", "NO"), ("matchup_stream", "gain_cat", "text", "YES"),
+        ("matchup_stream", "loss_cat", "text", "YES"),
+        ("matchup_team", "run_id", "bigint", "NO"), ("matchup_team", "team", "text", "NO"),
+        ("matchup_team", "opponent", "text", "YES"), ("matchup_team", "expected_wins", "double precision", "YES"),
+        ("matchup_team", "games_played", "integer", "NO"), ("matchup_team", "games_remaining", "integer", "NO"),
+    ]
