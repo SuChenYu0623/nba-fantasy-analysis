@@ -1,17 +1,19 @@
 import json
+import subprocess
 from datetime import date, datetime
 from pathlib import Path
 
 import typer
 
 from analysis import data as wh
-from analysis import inseason
+from analysis import inseason, moves
 from analysis.adjustments import AdjustmentError, load_adjustments
 from analysis.backtest import SEEDS, run_backtest
 from analysis.backtest_inseason import run_backtest_inseason
 from analysis.db import connect
 from analysis.inseason import today_et
 from analysis.inseason_adjustments import InseasonAdjustmentError
+from analysis.league import LeagueError, load_league
 from analysis.projection import TRAIN_SEASONS, ProjectionParams, project_with_prior
 from analysis.review import current_players, missing_bios, review_list
 from analysis.store import params_hash, read_prior, read_projection, write_prior, write_projection, write_values
@@ -24,6 +26,8 @@ INSEASON_ADJUSTMENTS_PATH = ROOT / "projections" / "inseason_adjustments.csv"
 MISSING_BIO_LINES = 30
 BACKTEST_DIR = ROOT / "docs" / "backtests"
 REPORTS_DIR = ROOT / "reports"
+ROSTERS_PATH = ROOT / "league" / "rosters.csv"
+LEAGUE_PATH = ROOT / "league" / "league.json"
 
 app = typer.Typer(no_args_is_help=True, help="NBA fantasy 分析引擎：季前初始分數與季中更新")
 
@@ -162,3 +166,33 @@ def inseason_cmd(season: int = typer.Option(..., help="目標季（結束年份�
         except (InseasonAdjustmentError, FileNotFoundError, ValueError) as exc:
             _fail(str(exc))
     typer.echo(result.message)
+
+
+def _rosters_dirty() -> bool:
+    out = subprocess.run(["git", "status", "--porcelain", "--", str(ROSTERS_PATH), str(LEAGUE_PATH)],
+                         cwd=ROOT, capture_output=True, text=True)
+    return bool(out.stdout.strip())
+
+
+@app.command("moves")
+def moves_cmd(season: int = typer.Option(..., help="目標季（結束年份）")) -> None:
+    """依聯盟名單產出 waiver 與交易建議，寫到 reports/moves_YYYY-MM-DD.md。"""
+    try:
+        _, method = load_params(PARAMS_PATH)
+    except (FileNotFoundError, ValueError) as exc:
+        _fail(str(exc))
+    with connect() as conn:
+        players = wh.load_players(conn)
+        try:
+            league = load_league(ROSTERS_PATH, LEAGUE_PATH, set(players["player_id"]))
+            state = moves.load_state(conn, season, league, method)
+        except (LeagueError, ValueError) as exc:
+            _fail(str(exc))
+    base_e, base_cats = moves.current(state)
+    names = players.set_index("player_id")["display_name"]
+    run_date = today_et()
+    text = moves.render_report(state, base_e, base_cats, moves.waiver(state), moves.trades(state), names, run_date, _rosters_dirty())
+    REPORTS_DIR.mkdir(exist_ok=True)
+    out = REPORTS_DIR / f"moves_{run_date}.md"
+    out.write_text(text)
+    typer.echo(f"每週預期勝類數 {base_e:.2f}（{state.source}）→ {out}")

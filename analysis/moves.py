@@ -1,5 +1,6 @@
 """Waiver 與交易建議（C spec §3–§5）：以我隊每週對 11 隊的預期勝類數評估。"""
 from dataclasses import dataclass
+from datetime import date
 from itertools import combinations, product
 
 import numpy as np
@@ -191,3 +192,29 @@ def trades(state: LeagueState, top: int = TRADE_TOP) -> pd.DataFrame:
     for col in ("fill", "drop"):
         out[col] = out[col].astype(object).where(out[col].notna(), None)
     return out
+
+
+def _names(ids, names: pd.Series) -> str:
+    return "、".join(str(names.get(i, i)) for i in ids if i is not None)
+
+
+def render_report(state: LeagueState, base_e: float, base_cats: pd.Series, waiver_df: pd.DataFrame,
+                  trades_df: pd.DataFrame, names: pd.Series, run_date: date, rosters_dirty: bool) -> str:
+    """報告（spec §5.3）。"""
+    lines = [f"# {run_date} Waiver 與交易建議", "", f"- 資料來源：{state.source}", f"- 我隊：{state.me}"]
+    if rosters_dirty:
+        lines.append("- ⚠️ league/rosters.csv 有未 commit 的修改")
+    lines += ["", "## 我隊目前戰力", "", f"每週預期勝類數：{base_e:.2f} / {len(CATEGORIES)}", "",
+              "| 類別 | 對 11 隊平均勝率 |", "|---|---|"]
+    lines += [f"| {c} | {base_cats[c]:.2f} |" for c in CATEGORIES]
+    lines += ["", "## Waiver 建議", "", "| 撿 | 丟 | ΔE | 改善最多 | 變差最多 |", "|---|---|---|---|---|"]
+    lines += [f"| {_names([r.add], names)} | {_names([r.drop], names)} | {r.delta:+.3f} | {r.gain_cat} | {r.loss_cat} |"
+              for r in waiver_df.itertuples(index=False)] or ["| （沒有能提升的 waiver） | | | | |"]
+    lines += ["", "## 交易建議", "", "| 對象 | 給出 | 收到 | 補入 | 丟掉 | ΔE | 改善最多 | 變差最多 | 金額差 |",
+              "|---|---|---|---|---|---|---|---|---|"]
+    lines += [f"| {r.team} | {_names(r.give, names)} | {_names(r.get, names)} | {_names([r.fill], names) or '—'} | "
+              f"{_names([r.drop], names) or '—'} | {r.delta:+.3f} | {r.gain_cat} | {r.loss_cat} | {r.dollar_diff:+.1f} |"
+              for r in trades_df.itertuples(index=False)] or ["| （沒有能提升的交易） | | | | | | | | |"]
+    lines += ["", "## 名單上找不到預測的球員", ""]
+    lines += [f"- {_names([p], names)}（{p}）" for p in state.missing] or ["- （無）"]
+    return "\n".join(lines) + "\n"
