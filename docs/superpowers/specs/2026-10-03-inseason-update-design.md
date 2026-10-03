@@ -111,7 +111,7 @@ wᵢ = 0.5 ^ (由近到遠的場次序 / h)，最近一場序號為 0
 | `reason`、`source` | ✓ | 依據與來源 |
 
 - 同一球員以 `from_date <= as_of` 的最新一列為準；`return_date` 過去後該欄自動無效，`minutes` 持續有效直到被新列取代或刪除。
-- 拒絕執行：缺必填欄位、同一 `(season, player_id, from_date)` 重複、日期格式錯誤、`minutes` 為負、`return_date < from_date`。
+- 拒絕執行：缺必填欄位、同一 `(season, player_id, from_date)` 重複、日期格式錯誤、`minutes` 不在 0–48、`return_date < from_date`。
 - 被覆寫的球員，快照 `adjusted` 為真。
 
 ## 6. 回測

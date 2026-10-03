@@ -1,0 +1,79 @@
+"""季中調整檔（B spec §5）。傷兵填復出日、角色改變填上場時間；每列都要有原因與來源。"""
+from datetime import date, datetime
+from pathlib import Path
+
+import pandas as pd
+
+INSEASON_ADJUSTMENT_COLUMNS = ["season", "player_id", "from_date", "return_date", "minutes", "reason", "source"]
+OUTPUT_COLUMNS = ["season", "player_id", "from_date", "return_date", "minutes"]
+
+
+class InseasonAdjustmentError(ValueError):
+    pass
+
+
+def _date(text: str) -> date:
+    return datetime.strptime(text, "%Y-%m-%d").date()
+
+
+def load_inseason_adjustments(path: Path, known_players: set[str]) -> pd.DataFrame:
+    if not path.exists():
+        return pd.DataFrame(columns=OUTPUT_COLUMNS)
+    df = pd.read_csv(path, dtype=str, keep_default_na=False)
+    missing = [c for c in INSEASON_ADJUSTMENT_COLUMNS if c not in df.columns]
+    if missing:
+        raise InseasonAdjustmentError(f"{path}: missing columns {missing}")
+    problems, rows = [], []
+    seen: dict[tuple[int, str, date], int] = {}
+    for i, row in enumerate(df.itertuples(index=False), start=2):
+        season = from_date = return_date = None
+        minutes = float("nan")
+        try:
+            season = int(row.season)
+        except ValueError:
+            problems.append(f"line {i}: season is not an integer: {row.season!r}")
+        if row.player_id not in known_players:
+            problems.append(f"line {i}: unknown player_id {row.player_id}")
+        try:
+            from_date = _date(row.from_date)
+        except ValueError:
+            problems.append(f"line {i}: from_date is not YYYY-MM-DD: {row.from_date!r}")
+        if row.return_date != "":
+            try:
+                return_date = _date(row.return_date)
+            except ValueError:
+                problems.append(f"line {i}: return_date is not YYYY-MM-DD: {row.return_date!r}")
+        if from_date and return_date and return_date < from_date:
+            problems.append(f"line {i}: return_date is before from_date")
+        if row.minutes != "":
+            try:
+                minutes = float(row.minutes)
+            except ValueError:
+                problems.append(f"line {i}: minutes is not a number: {row.minutes!r}")
+            else:
+                if not 0 <= minutes <= 48:
+                    problems.append(f"line {i}: minutes must be within 0-48, got {row.minutes}")
+        if not row.reason.strip():
+            problems.append(f"line {i}: reason is required")
+        if not row.source.strip():
+            problems.append(f"line {i}: source is required")
+        if season is not None and from_date is not None:
+            key = (season, row.player_id, from_date)
+            if key in seen:
+                problems.append(f"line {i}: duplicate of line {seen[key]}")
+            else:
+                seen[key] = i
+        rows.append({"season": season, "player_id": row.player_id, "from_date": from_date,
+                     "return_date": return_date, "minutes": minutes})
+    if problems:
+        raise InseasonAdjustmentError("\n".join(problems))
+    out = pd.DataFrame(rows, columns=OUTPUT_COLUMNS)
+    out["return_date"] = out["return_date"].astype(object).where(out["return_date"].notna(), None)
+    return out
+
+
+def active_adjustments(adj: pd.DataFrame, season: int, as_of: date) -> pd.DataFrame:
+    """每位球員取 from_date <= as_of 的最新一列（spec §5）。"""
+    a = adj[(adj["season"] == season) & adj["from_date"].map(lambda d: d <= as_of)]
+    a = a.sort_values(["player_id", "from_date"]).drop_duplicates("player_id", keep="last")
+    return a.set_index("player_id")[["return_date", "minutes"]]
