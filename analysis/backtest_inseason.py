@@ -13,8 +13,8 @@ from analysis.inseason import InseasonParams, update_projection
 from analysis.projection import ProjectionParams, primary_positions, project_with_prior
 
 LAMBDAS = (0.1, 0.25, 0.5, 1.0)
-MINUTES_M0S = (2.0, 5.0, 10.0)
-HALF_LIVES = (5.0, 10.0, 20.0)
+MINUTES_M0S = (0.5, 1.0, 2.0, 5.0, 10.0)
+HALF_LIVES = (2.0, 3.0, 5.0, 10.0, 20.0)
 GAMES_G0S = (10.0, 20.0, 41.0)
 ROS_MIN_MINUTES = 200
 FIRST_WEEK = 2
