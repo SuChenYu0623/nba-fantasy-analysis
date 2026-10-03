@@ -52,6 +52,19 @@ venv/bin/pytest
 
 測試使用同一個容器裡的 `nba_test` database，第一次執行時會自動建立。
 
+## 分析引擎：季前初始分數
+
+設計文件：`docs/superpowers/specs/2026-10-03-preseason-valuation-design.md`
+
+| 指令 | 作用 |
+|---|---|
+| `venv/bin/nba-analysis backtest` | 跑兩層回測，寫 `docs/backtests/` 報告與 `projections/params.json`（兩者都 commit） |
+| `venv/bin/nba-analysis review-list --season 2027` | 列出需要人工檢查上場時間的球員（換隊、新秀、出賽過少） |
+| `venv/bin/nba-analysis project --season 2027` | 用 `params.json` ＋ `projections/adjustments.csv` 算預測 |
+| `venv/bin/nba-analysis value --season 2027` | 算分數、排名、拍賣金額，排名表輸出到 `reports/values_2027.md` |
+
+人工調整只能改上場時間與出賽場數，寫在 `projections/adjustments.csv`。每一列都要填 `reason` 與 `source`。
+
 ## 交叉驗證
 
 ```bash

@@ -1,0 +1,24 @@
+"""需要人工檢查上場時間的球員（spec §4.3）。"""
+import pandas as pd
+
+REVIEW_MIN_GAMES = 20
+
+
+def review_list(games: pd.DataFrame, players: pd.DataFrame, season: int) -> pd.DataFrame:
+    last = games[games["season"] == season - 1]
+    last_team = last.sort_values(["game_date", "event_id"]).groupby("player_id")["team_id"].last()
+    gp = last.groupby("player_id").size()
+    seen = set(games["player_id"])
+    rows = []
+    for p in players[players["on_current_roster"]].itertuples(index=False):
+        reasons = []
+        if p.player_id not in seen:
+            reasons.append("rookie")
+        else:
+            if p.player_id in last_team.index and last_team[p.player_id] != p.current_team_id:
+                reasons.append("team_changed")
+            if gp.get(p.player_id, 0) < REVIEW_MIN_GAMES:
+                reasons.append("low_games")
+        if reasons:
+            rows.append({"player_id": p.player_id, "display_name": p.display_name, "reasons": ", ".join(reasons)})
+    return pd.DataFrame(rows, columns=["player_id", "display_name", "reasons"])
