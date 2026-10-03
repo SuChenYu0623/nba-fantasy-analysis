@@ -30,3 +30,22 @@ def test_invalid_rows_are_all_reported(tmp_path):
     msg = str(err.value)
     for expected in ("line 2: unknown player_id 999", "line 3: minutes", "line 4: games", "line 5: reason"):
         assert expected in msg
+
+
+def test_duplicate_rows_are_reported(tmp_path):
+    p = write(tmp_path, "2027,1,28,,r,s,2026-10-03\n2026,1,28,,r,s,2026-10-03\n2027,1,20,,r,s,2026-10-03\n2027,2,20,,,s,2026-10-03\n")
+    with pytest.raises(AdjustmentError) as err:
+        load_adjustments(p, {"1", "2"})
+    msg = str(err.value)
+    assert "line 4: duplicate of line 2" in msg
+    assert "line 5: reason is required" in msg
+    assert "line 3" not in msg
+
+
+def test_non_integer_season_is_reported(tmp_path):
+    p = write(tmp_path, "2027a,1,28,,r,s,2026-10-03\n2027,999,20,,r,s,2026-10-03\n")
+    with pytest.raises(AdjustmentError) as err:
+        load_adjustments(p, {"1"})
+    msg = str(err.value)
+    assert "line 2: season is not an integer: '2027a'" in msg
+    assert "line 3: unknown player_id 999" in msg

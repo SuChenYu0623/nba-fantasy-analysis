@@ -18,7 +18,17 @@ def load_adjustments(path: Path, known_players: set[str]) -> pd.DataFrame:
     if missing:
         raise AdjustmentError(f"{path}: missing columns {missing}")
     problems = []
+    seen: dict[tuple[int, str], int] = {}
     for i, row in enumerate(df.itertuples(index=False), start=2):
+        try:
+            key = (int(row.season), row.player_id)
+        except ValueError:
+            problems.append(f"line {i}: season is not an integer: {row.season!r}")
+        else:
+            if key in seen:
+                problems.append(f"line {i}: duplicate of line {seen[key]}")
+            else:
+                seen[key] = i
         if row.player_id not in known_players:
             problems.append(f"line {i}: unknown player_id {row.player_id}")
         try:
