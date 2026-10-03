@@ -40,7 +40,7 @@
 | 先發位置 | PG、SG、G、SF、PF、F、C、C、Util、Util（10 格）＋ 板凳；IL 不上場；資格取自 `rosters.csv` 的 `yahoo_positions` |
 | 對手陣容 | 一律依球員價值排先發（不做雙方互相最佳化） |
 | 視角 | 12 隊都算，結果全部存入資料庫 |
-| 校準 | 先用歷史賽季回測週初與週中勝率，選出 D 自己的 k |
+| 校準 | 先用歷史賽季回測週初與週中勝率，選出 D 自己的單一 k（週初與週中不分開；使用者決定 2026-10-04） |
 
 ## 3. 輸入
 
@@ -84,7 +84,7 @@
 - **賽程**：`mart.fct_team_game`（含未開打比賽），決定球員每天是否有比賽；球員所屬隊取 `mart.dim_player.current_team_id`。
 - **傷病**：B 的 `projections/inseason_adjustments.csv`。有 `return_date` 的球員，該日之前的比賽不計入。
 - **實際數據**：`mart.fct_player_game`。
-- **自由球員**：定義同 C（預測中、`on_current_roster` 為真、不在 `rosters.csv`）。
+- **自由球員**：定義同 C（預測中、`on_current_roster` 為真、不在 `rosters.csv`）。沒有 Yahoo 位置，資格由 `mart.dim_player.position` 推算：G → PG、SG、G；F → SF、PF、F；C → C；皆含 Util（使用者決定 2026-10-04）。
 
 ## 4. 計算
 
@@ -157,7 +157,7 @@
 |---|---|---|
 | `projection.matchup_run` | `id`（bigserial） | `season`、`week`、`week_start`、`week_end`、`run_at`（timestamptz）、`as_of`（date）、`source`（同 C 的來源字串）、`my_team`、`variance_scale`、`rosters_dirty`（boolean） |
 | `projection.matchup_team` | `(run_id, team)` | `opponent`（可 NULL）、`expected_wins`（可 NULL）、`games_played`、`games_remaining`（先發場次） |
-| `projection.matchup_category` | `(run_id, team, category)` | `actual`、`projected`（顯示值：計數類為總量，命中率類為百分比，無出手為 NULL）、`win_prob`（可 NULL） |
+| `projection.matchup_category` | `(run_id, team, category)` | `actual`、`projected`（計數類為總量，TO 存正數；命中率類為 0–1 的比例，與既有 API 一致，由網頁換算成百分比；無出手為 NULL）、`win_prob`（可 NULL） |
 | `projection.matchup_lineup` | `(run_id, team, game_date, player_id)` | `slot`（`PG`…`Util` 或 `BN`）、`recommended`（boolean，`> as_of` 的我方建議為真） |
 | `projection.matchup_stream` | `(run_id, team, rank)` | `add_id`、`drop_id`、`add_games`、`delta`、`gain_cat`、`loss_cat`（可 NULL） |
 
@@ -180,11 +180,11 @@
 `GET /api/matchup?season=&team=`：該季最新一次 `matchup_run`。`team` 省略時為 `my_team`；`season` 省略時為最新一季。
 
 - `run`：`season`、`week`、`week_start`、`week_end`、`run_at`、`as_of`、`source`、`my_team`、`team`、`variance_scale`、`rosters_dirty`
-- `opponent`、`expected_wins`、`opponent_expected_wins`（對手未定為 null）
+- `opponent`、`expected_wins`、`opponent_expected_wins`（對手未定為 null）。每隊的 E 從自己的視角算（自己用建議陣容、對手依價值排），雙方相加不一定是 11；為了從目前視角一致地看，`opponent_expected_wins` ＝ 11 − `expected_wins`（使用者決定 2026-10-04）
 - `categories`：11 筆 `{category, mine: {actual, projected}, opponent: {actual, projected} | null, win_prob, label}`；`label` 依 §4.5
 - `lineup`：`{days: [日期…], players: [{player, yahoo_positions, slots: {日期: slot}}], recommended_from}`；`players` 依 `league.roster.roster_order`
 - `streams`：`[{rank, add, drop, add_games, delta, gain_cat, loss_cat}]`
-- `pairs`：本週 6 組 `{team_a, team_b, expected_wins_a, expected_wins_b}`（對手未定的隊不列）
+- `pairs`：本週 6 組 `{team_a, team_b, expected_wins_a, expected_wins_b}`（對手未定的隊不列）；以 `team_a` 的視角計算，`expected_wins_b` ＝ 11 − `expected_wins_a`
 - 球員欄位展開為 `{player_id, name, nba_team}`，同 `/api/moves`。
 - 錯誤：該季沒有 `matchup_run` → 404 `no matchup for season 2027; run nba-analysis matchup --season 2027`；`team` 不在該次執行 → 404 `team <名稱> not found`。
 
