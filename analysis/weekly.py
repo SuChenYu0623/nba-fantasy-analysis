@@ -17,6 +17,8 @@ from analysis.valuation import MIN_WEEKS, weekly_variance
 
 _IDX = {c: i for i, c in enumerate(STAT_COLUMNS)}
 _ZERO = np.zeros(len(STAT_COLUMNS))
+STREAM_SHORTLIST = 30
+STREAM_TOP = 10
 STREAM_COLUMNS = ["add", "drop", "add_games", "delta", "gain_cat", "loss_cat"]
 
 
@@ -179,6 +181,44 @@ def _no_streams() -> pd.DataFrame:
     return pd.DataFrame(columns=STREAM_COLUMNS)
 
 
+def streams(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], theirs: Totals) -> pd.DataFrame:
+    """Streaming（spec §4.4）。plan 為我方依價值排的陣容，是 ΔE 的比較基準；新簽球員從 as_of + 1 起才上場。
+    第 1 步：自由球員剩餘場次全部先發、被丟球員剩餘先發全部移除，取 ΔE 前 STREAM_SHORTLIST 名自由球員；
+    第 2 步：這些人 × 每位可丟球員，受影響的日子依價值重排後重算 ΔE。每位自由球員只留最佳丟人，取 ΔE > 0 的前 STREAM_TOP 名。"""
+    future = [d for d in inp.days if d > inp.as_of]
+    fa = [f for f in inp.free_agents if f in inp.per_game]
+    if not future or not fa or not ids:
+        return _no_streams()
+    base = _totals(inp, plan)
+    base_probs = category_probs(inp, base, theirs)
+    open_days = {f: [d for d in future if f in inp.scheduled.get(d, ()) and inp.available(f, d)] for f in fa}
+    add_games = np.array([len(open_days[f]) for f in fa], dtype=float)
+    drop_games = np.array([sum(p in plan[d] for d in future) for p in ids], dtype=float)
+    add = np.array([inp.per_game[f] for f in fa]) * add_games[:, None]
+    drop = np.array([inp.per_game.get(p, _ZERO) for p in ids]) * drop_games[:, None]
+    total = base.actual + base.future + add[:, None, :] - drop[None, :, :]
+    n = base.remaining + add_games[:, None] - drop_games[None, :]
+    rough = win_probs(linear(total, inp.pct), n, linear(theirs.actual + theirs.future, inp.pct), theirs.remaining,
+                      inp.tau2).sum(axis=-1)
+    rows = []
+    for i in np.argsort(-rough.max(axis=1), kind="stable")[:STREAM_SHORTLIST]:
+        f = fa[i]
+        for p in ids:
+            roster = [q for q in ids if q != p] + [f]
+            trial = dict(plan)
+            for d in future:
+                if p in plan[d] or d in open_days[f]:
+                    trial[d] = by_value(_candidates(inp, roster, d), inp.rank, inp.eligibility)
+            probs = category_probs(inp, _totals(inp, trial), theirs)
+            rows.append({"add": f, "drop": p, "add_games": len(open_days[f]),
+                         "delta": float(probs.sum() - base_probs.sum()), "change": probs - base_probs})
+    out = pd.DataFrame(rows).sort_values("delta", ascending=False, kind="mergesort").drop_duplicates("add")
+    out = out[out["delta"] > 0].head(STREAM_TOP).reset_index(drop=True)
+    out["gain_cat"] = [CATEGORIES[int(c.argmax())] if c.max() > 0 else None for c in out["change"]]
+    out["loss_cat"] = [CATEGORIES[int(c.argmin())] if c.min() < 0 else None for c in out["change"]]
+    return out[STREAM_COLUMNS]
+
+
 def _listing(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]]) -> dict[date, dict[str, str]]:
     """陣容表（spec §5.1）：每天每位當天有比賽（球隊有賽程或已有實際數據）的非 IL 球員；先發給格子，其餘 BN。"""
     return {day: {p: plan[day].get(p, BENCH) for p in ids
@@ -199,7 +239,7 @@ def team_week(inp: WeekInputs, team: str, base: dict[str, dict[date, dict[str, s
     mine = _totals(inp, plan)
     probs = category_probs(inp, mine, theirs)
     return TeamWeek(team, opponent, _listing(inp, ids, plan), True, mine.actual, mine.actual + mine.future,
-                    mine.played, mine.remaining, probs, float(probs.sum()), _no_streams())
+                    mine.played, mine.remaining, probs, float(probs.sum()), streams(inp, ids, base[team], theirs))
 
 
 def compute(inp: WeekInputs) -> list[TeamWeek]:

@@ -196,3 +196,40 @@ def test_build_inputs_from_frames():
     assert inp.out_until == {"f": DAYS[4]} and not inp.available("f", DAYS[3]) and inp.available("f", DAYS[4])
     assert inp.pct["fg_pct"] == pytest.approx(0.4)  # IL 的 hurt 不計入聯盟命中率
     assert inp.free_agents == ["f"] and inp.tau2.tolist() == [2.0] * C
+
+
+def stream_league(free_agents: dict[str, np.ndarray], **kw) -> weekly.WeekInputs:
+    mine, theirs = ["a0", "a1", "weak"], ["b0", "b1", "b2"]
+    per_game = {p: stats(pts=10, reb=5) for p in mine + theirs} | {"weak": stats(pts=2, reb=1)} | free_agents
+    return make({"A": mine, "B": theirs}, per_game, free_agents=sorted(free_agents), **kw)
+
+
+def test_streams_rank_clearly_better_free_agent_first():
+    inp = stream_league({"star": stats(pts=40, reb=15), "ok": stats(pts=15, reb=6), "bad": stats(pts=1)})
+    out = team(weekly.compute(inp), "A").streams
+    assert list(out.columns) == weekly.STREAM_COLUMNS
+    assert out["add"].tolist() == ["star", "ok"]  # bad 的 ΔE ≤ 0 不列
+    first = out.iloc[0]
+    assert first["drop"] == "weak" and first["add_games"] == 7 and first["delta"] > out.iloc[1]["delta"] > 0
+    assert first["gain_cat"] in ("pts", "reb") and first["loss_cat"] is None
+
+
+def test_new_signing_cannot_play_on_as_of_day():
+    scheduled = {d: {"a0", "a1", "weak", "b0", "b1", "b2"} for d in DAYS}
+    scheduled[DAYS[3]].add("star")  # star 只有 as_of 當天有比賽
+    inp = stream_league({"star": stats(pts=40, reb=15)}, as_of=DAYS[3], scheduled=scheduled)
+    a = team(weekly.compute(inp), "A")
+    assert a.streams.empty and "star" not in a.lineup[DAYS[3]]
+
+
+def test_streams_keep_top_ten_by_delta():
+    inp = stream_league({f"f{i:02d}": stats(pts=3 + i, reb=2) for i in range(15)}, tau2=50.0)
+    out = team(weekly.compute(inp), "A").streams
+    assert len(out) == weekly.STREAM_TOP and out["delta"].is_monotonic_decreasing
+    assert out["add"].iloc[0] == "f14" and (out["delta"] > 0).all()
+
+
+def test_injured_free_agent_counts_only_games_after_return():
+    inp = stream_league({"star": stats(pts=40, reb=15)}, out_until={"star": DAYS[5]})
+    out = team(weekly.compute(inp), "A").streams
+    assert out["add_games"].tolist() == [2]
