@@ -241,14 +241,15 @@ def _category(label: str) -> str | None:
     return None if label == NO_CATEGORY else label
 
 
-def write_moves(conn, season: int, m: Moves) -> int:
-    """新增一組 moves_* 紀錄（web spec §3.1）：單一 transaction、不刪舊資料；「—」存為 NULL。回傳 run_id。"""
+def write_moves(conn, season: int, m: Moves, my_team: str) -> int:
+    """新增一組 moves_* 紀錄（web spec §3.1）：單一 transaction、不刪舊資料；「—」存為 NULL。
+    team 為這組建議的視角隊伍（m.state.me），my_team 為使用者的隊伍（teams spec §3.1）。回傳 run_id。"""
     s = m.state
     with conn.transaction():
         run_id = conn.execute(
-            "INSERT INTO projection.moves_run (season, source, as_of, my_team, variance_scale, expected_wins, "
-            "category_rates, rosters_dirty) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
-            (season, s.source, s.as_of, s.me, float(s.variance_scale), float(m.expected_wins),
+            "INSERT INTO projection.moves_run (season, source, as_of, team, my_team, variance_scale, expected_wins, "
+            "category_rates, rosters_dirty) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (season, s.source, s.as_of, s.me, my_team, float(s.variance_scale), float(m.expected_wins),
              Jsonb({c: float(v) for c, v in m.category_rates.items()}), m.rosters_dirty),
         ).fetchone()[0]
         with conn.cursor() as cur:
@@ -352,5 +353,5 @@ def run(conn, season: int, params_path: Path, rosters_path: Path, league_path: P
     except NoProjectionError as exc:
         return RunResult(False, f"skipped: {exc}")
     m = compute(state, rosters_dirty(rosters_path, league_path))
-    run_id = write_moves(conn, season, m)
+    run_id = write_moves(conn, season, m, league.my_team)
     return RunResult(True, f"wrote moves run {run_id} for season {season} from {state.source}: E = {m.expected_wins:.2f}", m)

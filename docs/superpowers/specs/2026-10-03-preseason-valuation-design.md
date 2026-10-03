@@ -329,7 +329,7 @@ docs/backtests/               # 回測報告（commit）
 | 表 | 粒度 | 主要欄位 |
 |---|---|---|
 | `projection.player_projection` | 季 × 球員 | `season`、`player_id`、`position`、`minutes`、`games`、各類每場預期（`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`dd_rate`）、`adjusted`（是否套用人工調整）、`params_hash`、`created_at` |
-| `projection.player_value` | 季 × 方法 × 球員 | `season`、`method`（`z`／`g`）、`player_id`、11 類分數、`total`、`rank`、`dollars`、`params_hash`、`created_at` |
+| `projection.player_value` | 季 × 方法 × 球員 | `season`、`method`（`z`／`g`）、`player_id`、11 類分數、`total`、`rank`、`dollars`、`per_game_total`、`per_game_rank`（每場價值；migration `0006` 加入，可為 NULL）、`params_hash`、`created_at` |
 
 每次執行覆寫該季（`player_value` 另依方法）的結果；`params_hash` 為 `params.json` 與 `adjustments.csv` 內容的雜湊，記錄產出依據。
 

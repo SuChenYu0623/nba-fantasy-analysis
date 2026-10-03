@@ -137,7 +137,7 @@ Alembic migration `0004`：
 |---|---|---|
 | `projection.player_prior` | `(season, player_id, key)` | `value`、`strength`（可 NULL）、`params_hash`、`created_at` |
 | `projection.inseason_projection` | `(season, as_of, player_id)` | `player_projection` 的欄位（`games`＝剩餘場數）＋ `games_played`、`params_hash`、`created_at` |
-| `projection.inseason_value` | `(season, as_of, method, player_id)` | `player_value` 的欄位 |
+| `projection.inseason_value` | `(season, as_of, method, player_id)` | `player_value` 的欄位（含 migration `0006` 加入的 `per_game_total`、`per_game_rank`） |
 
 同一 `(season, as_of)` 重跑時在單一 transaction 內刪除後重寫。`params_hash` 涵蓋 `params.json` 與 `inseason_adjustments.csv`。
 
