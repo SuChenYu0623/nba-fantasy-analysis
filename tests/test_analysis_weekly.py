@@ -233,3 +233,10 @@ def test_injured_free_agent_counts_only_games_after_return():
     inp = stream_league({"star": stats(pts=40, reb=15)}, out_until={"star": DAYS[5]})
     out = team(weekly.compute(inp), "A").streams
     assert out["add_games"].tolist() == [2]
+
+
+def test_stream_categories_keep_none_beside_names():
+    inp = stream_league({"star": stats(pts=40, reb=15), "tov": stats(pts=15, reb=6, tov=6)}, tau2=50.0)
+    out = team(weekly.compute(inp), "A").streams.set_index("add")
+    assert out.loc["star", "loss_cat"] is None and out.loc["tov", "loss_cat"] == "tov"
+    assert out["gain_cat"].map(lambda c: isinstance(c, str)).all()

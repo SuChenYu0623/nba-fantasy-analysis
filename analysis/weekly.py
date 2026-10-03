@@ -214,8 +214,10 @@ def streams(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], t
                          "delta": float(probs.sum() - base_probs.sum()), "change": probs - base_probs})
     out = pd.DataFrame(rows).sort_values("delta", ascending=False, kind="mergesort").drop_duplicates("add")
     out = out[out["delta"] > 0].head(STREAM_TOP).reset_index(drop=True)
-    out["gain_cat"] = [CATEGORIES[int(c.argmax())] if c.max() > 0 else None for c in out["change"]]
-    out["loss_cat"] = [CATEGORIES[int(c.argmin())] if c.min() < 0 else None for c in out["change"]]
+    out["gain_cat"] = pd.Series([CATEGORIES[int(c.argmax())] if c.max() > 0 else None for c in out["change"]],
+                                dtype=object, index=out.index)
+    out["loss_cat"] = pd.Series([CATEGORIES[int(c.argmin())] if c.min() < 0 else None for c in out["change"]],
+                                dtype=object, index=out.index)
     return out[STREAM_COLUMNS]
 
 
