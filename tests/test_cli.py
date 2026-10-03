@@ -5,8 +5,11 @@ from typer.testing import CliRunner
 
 import ingest.cli as cli
 from analysis.inseason import RunResult
+from analysis.league import LeagueError
+from analysis.moves import RunResult as MovesResult
 from ingest import pipeline
 from ingest.pipeline import RunStats
+from tests.support import truncate_projection
 
 runner = CliRunner()
 
@@ -42,6 +45,15 @@ def env(monkeypatch, settings, test_db, conn):
         return calls.get("inseason_result", RunResult(False, "skipped: test", 0))
 
     monkeypatch.setattr(cli.analysis_inseason, "run", fake_inseason)
+    calls["moves"] = []
+
+    def fake_moves(conn, season, params_path, rosters_path, league_path):
+        calls["moves"].append((season, len(calls["inseason"])))
+        if calls.get("moves_raise"):
+            raise calls["moves_raise"]
+        return calls.get("moves_result", MovesResult(False, "skipped: test"))
+
+    monkeypatch.setattr(cli.analysis_moves, "run", fake_moves)
     return calls
 
 
@@ -187,9 +199,74 @@ def test_update_skips_inseason_when_dbt_test_fails(env, conn, monkeypatch):
     monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
     runner.invoke(cli.app, ["update"])
     assert env["inseason"] == []
+    assert env["moves"] == []
 
 
 def test_backfill_does_not_run_inseason(env, conn, monkeypatch):
     monkeypatch.setattr(pipeline, "backfill", lambda c, client, season: RunStats())
     runner.invoke(cli.app, ["backfill", "--season", "2026"])
     assert env["inseason"] == []
+    assert env["moves"] == []
+
+
+def test_update_writes_moves_after_inseason(env, conn, monkeypatch):
+    env["moves_result"] = MovesResult(True, "wrote moves run 5 for season 2027 from A 季前預測（2027 季）: E = 6.10")
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats({"espn_news": 1}, []))
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code == 0, result.output
+    assert len(env["moves"]) == 1 and env["moves"][0][1] == 1  # 季中快照已先執行
+    assert last_run(conn)[2:4] == ("success", {"espn_news": 1, "moves_run": 1})
+    assert last_run(conn)[1]["moves"].startswith("wrote moves run 5")
+    assert "moves: wrote moves run 5" in result.output
+    assert env["backup"] == 1
+
+
+def test_update_skipped_moves_is_success(env, conn, monkeypatch):
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code == 0
+    assert "moves: skipped: test" in result.output
+    assert last_run(conn)[2] == "success"
+    assert last_run(conn)[1]["moves"] == "skipped: test"
+    assert "moves_run" not in last_run(conn)[3]
+
+
+def test_update_moves_failure_is_partial_and_still_backs_up(env, conn, monkeypatch):
+    env["moves_raise"] = LeagueError("expected 12 teams, got 11")
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code == 1
+    args, status, counts, errors = last_run(conn)[1:5]
+    assert status == "partial" and "moves_run" not in counts and "moves" not in args
+    assert errors[0]["table"] == "moves" and "12 teams" in errors[0]["error"]
+    assert args["inseason"] == "skipped: test"
+    assert env["backup"] == 1
+
+
+def test_update_runs_moves_after_inseason_failure(env, conn, monkeypatch):
+    env["inseason_raise"] = RuntimeError("boom")
+    env["moves_result"] = MovesResult(True, "wrote moves run 6 for season 2027 from A 季前預測（2027 季）: E = 6.10")
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code == 1
+    args, status, counts, errors = last_run(conn)[1:5]
+    assert status == "partial" and [e["table"] for e in errors] == ["inseason"]
+    assert counts == {"moves_run": 1} and args["moves"].startswith("wrote moves run 6")
+    assert env["backup"] == 1
+
+
+def test_update_moves_failure_keeps_inseason_snapshot(env, conn, monkeypatch):
+    truncate_projection(conn)
+
+    def writing_inseason(c, season, as_of, params_path, adjustments_path):
+        env["inseason"].append((season, as_of))
+        c.execute("INSERT INTO projection.player_prior (season, player_id, key, value, params_hash) "
+                  "VALUES (2027, 'x', 'minutes', 1, 'h')")
+        return RunResult(True, "wrote 1 players", 1)
+
+    monkeypatch.setattr(cli.analysis_inseason, "run", writing_inseason)
+    env["moves_raise"] = RuntimeError("moves boom")
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    runner.invoke(cli.app, ["update"])
+    assert conn.execute("SELECT count(*) FROM projection.player_prior").fetchone() == (1,)
+    assert last_run(conn)[2] == "partial"

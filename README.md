@@ -22,11 +22,11 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 | `venv/bin/nba db up` | 執行 migration（建立／升級 raw schema） |
 | `venv/bin/nba backfill --season 2026` | 回填整季（`season` 為結束年份：2025 = 2024-25）。可中斷後接續執行 |
 | `venv/bin/nba backfill --season 2027` | 開季前抓下 2026-27 整季賽程 |
-| `venv/bin/nba update` | 每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照（例行賽期間）→ 備份 |
+| `venv/bin/nba update` | 每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照（例行賽期間）→ waiver 與交易建議（寫入資料庫）→ 備份 |
 | `venv/bin/nba fetch-bios` | 補抓缺出生日期的球員（ESPN core API），供年齡曲線使用 |
 | `venv/bin/nba backup` | `pg_dump` 到 `backups/`，保留最近 14 份 |
 
-每次執行都記錄在 `raw.ingest_run`；結束碼非 0 代表 `partial` 或 `failed`，錯誤明細在該表的 `errors` 欄位。`nba update` 的季中快照結果（寫入或略過的原因）記在 `args.inseason`。
+每次執行都記錄在 `raw.ingest_run`；結束碼非 0 代表 `partial` 或 `failed`，錯誤明細在該表的 `errors` 欄位。`nba update` 的季中快照結果（寫入或略過的原因）記在 `args.inseason`；waiver 與交易建議的結果記在 `args.moves`，寫入時 `counts.moves_run` 為 1。`league/rosters.csv`、`league/league.json`、`params.json` 的 `moves` 區塊或該季預測不存在時略過建議，不算錯誤；季中快照略過或失敗時仍會重算建議（沒有快照就用季前預測）。
 
 ## 分層
 
@@ -65,7 +65,7 @@ venv/bin/pytest
 | `venv/bin/nba-analysis project --season 2027` | 用 `params.json` ＋ `projections/adjustments.csv` 算預測，並寫入凍結的季前 prior（開季後只更新 `player_projection`、保留 prior；加 `--force-prior` 才覆寫 prior） |
 | `venv/bin/nba-analysis value --season 2027` | 算分數、排名、拍賣金額，排名表輸出到 `reports/values_2027.md` |
 | `venv/bin/nba-analysis inseason --season 2027 [--as-of YYYY-MM-DD]` | 產生當日（或指定日）季中快照：剩餘賽季預測與估值。`nba update` 會自動執行 |
-| `venv/bin/nba-analysis moves --season 2027` | 依 `league/rosters.csv` 產出 waiver 與交易建議，寫到 `reports/moves_YYYY-MM-DD.md`，同一份結果新增一組到 `projection.moves_run`／`moves_waiver`／`moves_trade`／`moves_missing`（舊結果保留）；交易分兩張表：全部交易（每個對象、收到組合只留最佳一筆）與金額差 ≤ +$5 的接近等值交易 |
+| `venv/bin/nba-analysis moves --season 2027` | 依 `league/rosters.csv` 產出 waiver 與交易建議，寫到 `reports/moves_YYYY-MM-DD.md`，同一份結果新增一組到 `projection.moves_run`／`moves_waiver`／`moves_trade`／`moves_missing`（舊結果保留）；交易分兩張表：全部交易（每個對象、收到組合只留最佳一筆）與金額差 ≤ +$5 的接近等值交易；`nba update` 會自動執行（只寫資料庫，不產報告） |
 
 聯盟名單寫在 `league/rosters.csv`（`team`、`player_id`、`name`、`yahoo_positions`、`slot`），我隊隊名寫在 `league/league.json`。名單有異動時直接修改並 commit；`slot` 為 `IL` 的球員不計入戰力。評估標準是我隊每週對 11 隊的預期勝類數（設計：`docs/superpowers/specs/2026-10-03-waiver-trade-design.md`）。
 

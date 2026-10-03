@@ -9,7 +9,8 @@ from alembic import command as alembic_command
 from alembic.config import Config
 
 from analysis import inseason as analysis_inseason
-from analysis.cli import INSEASON_ADJUSTMENTS_PATH, PARAMS_PATH
+from analysis import moves as analysis_moves
+from analysis.cli import INSEASON_ADJUSTMENTS_PATH, LEAGUE_PATH, PARAMS_PATH, ROSTERS_PATH
 from ingest import pipeline
 from ingest.backup import backup_db
 from ingest.config import load_settings
@@ -40,10 +41,10 @@ def backfill(season: int = typer.Option(..., help="結束年份，例如 2026 �
 
 @app.command()
 def update() -> None:
-    """每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照 → 備份。"""
+    """每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照 → waiver 與交易建議 → 備份。"""
     today = pipeline.today_et()
     code = _run("update", {"today": today.isoformat()}, lambda conn, client: pipeline.update(conn, client, today),
-                backup=True, after_dbt=lambda conn, stats: _update_inseason(conn, stats, today))
+                backup=True, after_dbt=lambda conn, stats: _after_dbt(conn, stats, today))
     raise typer.Exit(code)
 
 
@@ -96,6 +97,14 @@ def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool,
     return 0 if status == "success" else 1
 
 
+def _after_dbt(conn: psycopg.Connection, stats: RunStats, today: date) -> bool:
+    """dbt 後依序產生季中快照與 waiver／交易建議，兩步各自隔離錯誤；季中快照略過或失敗仍會重算建議
+    （web spec 2026-10-03-inseason-moves-web-design §3.2）。回傳是否有任一步失敗。"""
+    inseason_failed = _update_inseason(conn, stats, today)
+    moves_failed = _update_moves(conn, stats, today)
+    return inseason_failed or moves_failed
+
+
 def _update_inseason(conn: psycopg.Connection, stats: RunStats, today: date) -> bool:
     """dbt 後產生季中快照（analysis spec 2026-10-03-inseason-update-design §8）。回傳是否失敗；失敗不阻擋備份。"""
     try:
@@ -109,6 +118,22 @@ def _update_inseason(conn: psycopg.Connection, stats: RunStats, today: date) -> 
     stats.notes["inseason"] = result.message
     if result.written:
         stats.counts["inseason_projection"] = result.players
+    return False
+
+
+def _update_moves(conn: psycopg.Connection, stats: RunStats, today: date) -> bool:
+    """重算 waiver 與交易建議並寫入 projection.moves_*（不產 markdown 報告）。回傳是否失敗；失敗不阻擋備份。"""
+    try:
+        result = analysis_moves.run(conn, analysis_inseason.season_of(today), PARAMS_PATH, ROSTERS_PATH, LEAGUE_PATH)
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        stats.errors.append({"table": "moves", "key": today.isoformat(), "url": None, "error": repr(exc)})
+        return True
+    typer.echo(f"moves: {result.message}")
+    stats.notes["moves"] = result.message
+    if result.written:
+        stats.counts["moves_run"] = 1
     return False
 
 
