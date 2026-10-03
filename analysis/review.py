@@ -22,3 +22,11 @@ def review_list(games: pd.DataFrame, players: pd.DataFrame, season: int) -> pd.D
         if reasons:
             rows.append({"player_id": p.player_id, "display_name": p.display_name, "reasons": ", ".join(reasons)})
     return pd.DataFrame(rows, columns=["player_id", "display_name", "reasons"])
+
+
+def missing_bios(proj: pd.DataFrame, bios: pd.DataFrame, players: pd.DataFrame) -> pd.DataFrame:
+    """被預測、但沒有生日的球員（年齡調整會略過他們）。"""
+    known = set(bios.loc[bios["birth_date"].notna(), "player_id"])
+    names = players.set_index("player_id")["display_name"]
+    ids = [pid for pid in proj["player_id"] if pid not in known]
+    return pd.DataFrame({"player_id": ids, "display_name": [names.get(pid, "") for pid in ids]})

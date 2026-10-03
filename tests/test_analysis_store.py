@@ -1,4 +1,3 @@
-import numpy as np
 import pandas as pd
 
 from analysis.projection import PROJECTION_COLUMNS

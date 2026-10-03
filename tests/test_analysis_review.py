@@ -2,7 +2,7 @@ from datetime import date
 
 import pandas as pd
 
-from analysis.review import review_list
+from analysis.review import missing_bios, review_list
 from tests.analysis_support import frame, game
 
 
@@ -21,3 +21,12 @@ def test_review_reasons():
     })
     out = review_list(games, players, 2027).set_index("player_id")["reasons"].to_dict()
     assert out == {"moved": "team_changed", "hurt": "low_games", "rookie": "rookie"}
+
+
+def test_missing_bios_lists_players_without_birth_date():
+    proj = pd.DataFrame({"player_id": ["a", "b", "c"]})
+    bios = pd.DataFrame({"player_id": ["a", "b"], "birth_date": [date(2000, 1, 1), None]})
+    players = pd.DataFrame({"player_id": ["a", "b", "c"], "display_name": ["A", "B", "C"]})
+    out = missing_bios(proj, bios, players)
+    assert out["player_id"].tolist() == ["b", "c"]
+    assert out["display_name"].tolist() == ["B", "C"]
