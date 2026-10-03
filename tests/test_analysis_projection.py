@@ -213,3 +213,71 @@ def test_dd_keeps_minutes_variation_at_own_average_minutes():
     index = pd.Index(["v"])
     made, n = pj._dd_inputs(df, np.ones(len(df)), pd.Series([30.0], index=index))
     assert made["v"] / n["v"] == pytest.approx(0.5)
+
+
+PRIOR_PARAMS = pj.ProjectionParams(decay=0.5, shrink_target="position", minutes_basis="season", age_adjust=False)
+PRIOR_AS_OF = date(2026, 10, 20)
+NO_BIOS = pd.DataFrame(columns=["player_id", "birth_date"])
+
+
+def _prior_games():
+    rows = []
+    for i in range(30):
+        d = date(2025, 11, 1) + timedelta(days=i)
+        rows.append(game("1", d, 2026, minutes=30, position="G", pts=20 + i % 5, fga=15, fgm=7, fta=4, ftm=3,
+                         tpa=5, tpm=2, reb=4, ast=6, stl=1, tov=2))
+        rows.append(game("2", d, 2026, minutes=32, position="C", pts=14, fga=10, fgm=6, fta=4, ftm=2,
+                         reb=11 + i % 3, ast=2, stl=1, blk=2, tov=2, dd=1))
+        rows.append(game("3", d, 2026, minutes=10 + i % 10, position="F", pts=6, fga=5, fgm=2, fta=1, ftm=1,
+                         tpa=2, tpm=1, reb=3, ast=1, tov=1))
+    return frame(rows)
+
+
+def _prior_with_rookie():
+    adj = pd.DataFrame([{"season": 2027, "player_id": "9", "minutes": 20.0, "games": 60.0}])
+    return pj.project_with_prior(_prior_games(), NO_BIOS, PRIOR_AS_OF, 2027, PRIOR_PARAMS, adj)
+
+
+def test_project_with_prior_matches_project():
+    games = _prior_games()
+    proj, _ = pj.project_with_prior(games, NO_BIOS, PRIOR_AS_OF, 2027, PRIOR_PARAMS)
+    pd.testing.assert_frame_equal(proj, pj.project(games, NO_BIOS, PRIOR_AS_OF, 2027, PRIOR_PARAMS))
+
+
+def test_prior_has_every_key_for_players_and_targets():
+    _, prior = _prior_with_rookie()
+    assert list(prior.columns) == pj.PRIOR_COLUMNS
+    assert not prior.duplicated(["player_id", "key"]).any()
+    for pid in ("1", "2", "3", "9"):
+        assert set(prior.loc[prior["player_id"] == pid, "key"]) == set(pj.PRIOR_KEYS) | {"minutes", "avail"}
+    for group in pj.TARGET_GROUPS:
+        keys = prior.loc[prior["player_id"] == pj.TARGET_PREFIX + group, "key"]
+        assert set(keys) == set(pj.PRIOR_KEYS) | {"avail"}
+
+
+def test_player_without_history_gets_league_target_and_k():
+    proj, prior = _prior_with_rookie()
+    p = prior.set_index(["player_id", "key"])
+    league = pj.TARGET_PREFIX + "league"
+    for key in pj.PRIOR_KEYS:
+        assert p.loc[("9", key), "value"] == pytest.approx(p.loc[(league, key), "value"])
+        assert p.loc[("9", key), "strength"] == pytest.approx(p.loc[(league, key), "strength"])
+    assert p.loc[("9", "minutes"), "value"] == 20.0
+    assert np.isnan(p.loc[("9", "minutes"), "strength"])
+    assert p.loc[("9", "avail"), "value"] == pytest.approx(60 / 82)
+    dd = proj.set_index("player_id")["dd_rate"]
+    assert p.loc[("1", "dd"), "value"] == pytest.approx(dd["1"])
+
+
+def test_prior_strength_adds_exposure_and_targets_differ_by_group():
+    _, prior = _prior_with_rookie()
+    p = prior.set_index(["player_id", "key"])
+    assert p.loc[("1", "r_pts"), "strength"] > p.loc[(pj.TARGET_PREFIX + "G", "r_pts"), "strength"]
+    assert p.loc[(pj.TARGET_PREFIX + "C", "r_reb"), "value"] > p.loc[(pj.TARGET_PREFIX + "G", "r_reb"), "value"]
+
+
+def test_group_targets_league_mode_is_flat():
+    t = pj.group_targets([10, 30], [100, 100], np.array(["G", "C"]), "league")
+    assert t == {"G": 0.2, "F": 0.2, "C": 0.2, "league": 0.2}
+    with pytest.raises(ValueError, match="unknown shrink target"):
+        pj.group_targets([1], [1], np.array(["G"]), "team")

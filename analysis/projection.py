@@ -12,6 +12,9 @@ DD_CATS = ("pts", "reb", "ast", "stl", "blk")
 OUTPUT_STATS = ("fgm", "fga", "ftm", "fta", "tpm", "tpa", "pts", "reb", "ast", "stl", "blk", "tov")
 PROJECTION_COLUMNS = ["player_id", "position", "minutes", "games", "adjusted", *OUTPUT_STATS, "dd_rate"]
 PRIOR_COLUMNS = ["player_id", "key", "value", "strength"]
+PRIOR_KEYS = (*(f"r_{c}" for c in RATE_STATS), *(f"p_{p}" for p in PCT_STATS), "dd")
+TARGET_GROUPS = ("G", "F", "C", "league")
+TARGET_PREFIX = "__target_"
 SEASON_GAMES = 82
 TRAIN_SEASONS = 2
 ROTATION_MINUTES = 1000
@@ -106,18 +109,24 @@ def shrink(made, exposure, k: float, target) -> np.ndarray:
     return np.divide(made + k * target, denom, out=target.copy(), where=denom > 0)
 
 
-def shrink_targets(made, exposure, groups, mode: str) -> np.ndarray:
+def group_targets(made, exposure, groups, mode: str) -> dict[str, float]:
+    """各位置組的收縮目標（曝光量加權平均）；mode 為 league 時全部等於全體平均。"""
     made, exposure, groups = np.asarray(made, dtype=float), np.asarray(exposure, dtype=float), np.asarray(groups)
     league = made.sum() / exposure.sum() if exposure.sum() > 0 else 0.0
-    out = np.full(len(made), league)
+    out = dict.fromkeys(TARGET_GROUPS, league)
     if mode == "position":
-        for group in set(groups) - {"league"}:
+        for group in TARGET_GROUPS[:-1]:
             mask = groups == group
             if exposure[mask].sum() > 0:
-                out[mask] = made[mask].sum() / exposure[mask].sum()
+                out[group] = made[mask].sum() / exposure[mask].sum()
     elif mode != "league":
         raise ValueError(f"unknown shrink target {mode}")
     return out
+
+
+def shrink_targets(made, exposure, groups, mode: str) -> np.ndarray:
+    targets = group_targets(made, exposure, groups, mode)
+    return np.array([targets[g] for g in np.asarray(groups)], dtype=float)
 
 
 def age_on(birth: date, season: int) -> int:
@@ -266,8 +275,28 @@ def shrinkage_strengths(train: pd.DataFrame, weights: np.ndarray, shrink_target:
     return k
 
 
-def project(games: pd.DataFrame, bios: pd.DataFrame, as_of: date, target_season: int,
-            params: ProjectionParams, adjustments: pd.DataFrame | None = None) -> pd.DataFrame:
+def _prior_frame(values: dict[str, pd.Series], strengths: dict[str, pd.Series],
+                 targets: dict[str, tuple[dict[str, float], float]], minutes: pd.Series, games: pd.Series,
+                 mu: float) -> pd.DataFrame:
+    """季前預測的組成元件（B spec §3.2）：球員列＋各位置組的收縮目標列。"""
+    target_ids = [TARGET_PREFIX + g for g in TARGET_GROUPS]
+    parts = []
+    for key in PRIOR_KEYS:
+        v = values[key]
+        parts.append(pd.DataFrame({"player_id": v.index, "key": key, "value": v.to_numpy(dtype=float),
+                                   "strength": strengths[key].reindex(v.index).to_numpy(dtype=float)}))
+        group_values, k = targets[key]
+        parts.append(pd.DataFrame({"player_id": target_ids, "key": key,
+                                   "value": [group_values[g] for g in TARGET_GROUPS], "strength": k}))
+    parts.append(pd.DataFrame({"player_id": minutes.index, "key": "minutes", "value": minutes.to_numpy(dtype=float), "strength": np.nan}))
+    parts.append(pd.DataFrame({"player_id": games.index, "key": "avail", "value": (games / SEASON_GAMES).to_numpy(dtype=float), "strength": np.nan}))
+    parts.append(pd.DataFrame({"player_id": target_ids, "key": "avail", "value": mu, "strength": np.nan}))
+    return pd.concat(parts, ignore_index=True)[PRIOR_COLUMNS]
+
+
+def project_with_prior(games: pd.DataFrame, bios: pd.DataFrame, as_of: date, target_season: int,
+                       params: ProjectionParams, adjustments: pd.DataFrame | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """回傳 (預測, prior)。prior 供季中更新使用（B spec §3.2）。"""
     train = training_window(games, target_season, as_of)
     weights = time_weights(train["game_date"], as_of, params.decay)
     adj = (adjustments[adjustments["season"] == target_season] if adjustments is not None
@@ -277,10 +306,13 @@ def project(games: pd.DataFrame, bios: pd.DataFrame, as_of: date, target_season:
     groups = positions.map(position_group).to_numpy()
 
     rates = pd.DataFrame(index=index)
+    strengths, targets = {}, {}
     for key, (made, n) in _pools(train, weights, index).items():
         target = shrink_targets(made, n, groups, params.shrink_target)
         k = poisson_k(made, n, target) if key.startswith("r_") else binomial_k(made, n, target)
         rates[key] = shrink(made, n, k, target)
+        strengths[key] = n + k
+        targets[key] = (group_targets(made, n, groups, params.shrink_target), k)
     if params.age_adjust:
         rates = _apply_age(rates, age_curve(train, bios), bios, target_season)
 
@@ -298,6 +330,8 @@ def project(games: pd.DataFrame, bios: pd.DataFrame, as_of: date, target_season:
     dd_target = shrink_targets(dd_made, dd_n, groups, params.shrink_target)
     dd_k = binomial_k(dd_made, dd_n, dd_target)
     dd_rate = pd.Series(shrink(dd_made, dd_n, dd_k, dd_target), index=index)
+    strengths["dd"] = dd_n + dd_k
+    targets["dd"] = (group_targets(dd_made, dd_n, groups, params.shrink_target), dd_k)
 
     out = pd.DataFrame(index=index)
     out["position"] = positions
@@ -313,4 +347,12 @@ def project(games: pd.DataFrame, bios: pd.DataFrame, as_of: date, target_season:
     for c in ("pts", "reb", "ast", "stl", "blk", "tov"):
         out[c] = rates[f"r_{c}"] * minutes
     out["dd_rate"] = dd_rate.where(minutes > 0, 0.0)
-    return out.reset_index()[PROJECTION_COLUMNS]
+
+    values = {key: rates[key] for key in PRIOR_KEYS if key != "dd"} | {"dd": out["dd_rate"]}
+    prior = _prior_frame(values, strengths, targets, minutes, games_out, mu)
+    return out.reset_index()[PROJECTION_COLUMNS], prior
+
+
+def project(games: pd.DataFrame, bios: pd.DataFrame, as_of: date, target_season: int,
+            params: ProjectionParams, adjustments: pd.DataFrame | None = None) -> pd.DataFrame:
+    return project_with_prior(games, bios, as_of, target_season, params, adjustments)[0]
