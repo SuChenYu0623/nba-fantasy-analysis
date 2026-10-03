@@ -184,9 +184,9 @@ def trades(state: LeagueState, top: int = TRADE_TOP) -> pd.DataFrame:
     if not frames:
         return pd.DataFrame(columns=TRADE_COLUMNS)
     out = pd.concat(frames, ignore_index=True)
+    out = out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort").head(top).copy()
     out["dollar_diff"] = [state.dollars.reindex(list(g)).fillna(0.0).sum() - state.dollars.reindex(list(v)).fillna(0.0).sum()
                           for g, v in zip(out["get"], out["give"])]
-    out = out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort").head(top)
     out = out[TRADE_COLUMNS].reset_index(drop=True)
     for col in ("fill", "drop"):
         out[col] = out[col].astype(object).where(out[col].notna(), None)

@@ -4,6 +4,8 @@ import pytest
 
 from analysis import moves
 from analysis.categories import CATEGORIES
+from analysis.league import League
+from analysis.projection import PROJECTION_COLUMNS
 
 C = len(CATEGORIES)
 
@@ -67,12 +69,14 @@ def test_waiver_picks_best_drop_per_free_agent():
             v[CATEGORIES.index(cat)] = amount
         return v
 
+    # 自由球員（5）多於我隊球員（3），錯的列步幅會落到別人的區塊或越界
     # a2 拖累 reb、a3 拖累 ast，兩人各帶 +3 pts；f_reb 補 reb、f_ast 補 ast，各自該換掉拖累自己強項的那位
     s = state({"a1": flat(0), "a2": vec(reb=-3, pts=3), "a3": vec(ast=-3, pts=3), "b1": flat(0),
-               "f_reb": vec(reb=3, ast=-0.5), "f_ast": vec(ast=3, reb=-0.5)},
-              {"A": ["a1", "a2", "a3"], "B": ["b1"]}, ["f_reb", "f_ast"])
+               "f_reb": vec(reb=3, ast=-0.5), "f_ast": vec(ast=3, reb=-0.5),
+               "f_x": vec(blk=8, pts=-9), "f_y": vec(blk=8, pts=-9), "f_z": vec(blk=8, pts=-9)},
+              {"A": ["a1", "a2", "a3"], "B": ["b1"]}, ["f_x", "f_reb", "f_y", "f_z", "f_ast"])
     out = moves.waiver(s).set_index("add")
-    assert set(out.index) == {"f_reb", "f_ast"}
+    assert set(out.index) == {"f_reb", "f_ast"}  # f_x/f_y/f_z 淨變化為負、不列
     assert (out.loc["f_reb", "drop"], out.loc["f_reb", "gain_cat"]) == ("a2", "reb")
     assert (out.loc["f_ast", "drop"], out.loc["f_ast", "gain_cat"]) == ("a3", "ast")
 
@@ -114,9 +118,24 @@ def test_one_for_two_drops_least_costly_player():
 
 
 def test_il_players_are_not_traded():
-    s = state({"a1": flat(0), "b1": flat(5), "b_il": flat(9)}, {"A": ["a1"], "B": ["b1"]}, [])
-    out = moves.trades(s)
-    assert all("b_il" not in g for g in out["get"])
+    def players(ids):
+        rows = []
+        for i, pid in enumerate(ids):
+            row = dict.fromkeys(PROJECTION_COLUMNS, 1.0)
+            row |= {"player_id": pid, "position": "G", "adjusted": False, "pts": 0.5 + 0.1 * i, "games": 82.0,
+                    "fga": 10.0, "fgm": 5.0, "fta": 4.0, "ftm": 3.0, "tpa": 4.0, "tpm": 1.5}
+            rows.append(row)
+        return pd.DataFrame(rows)[PROJECTION_COLUMNS]
+
+    slots = {"A": [("a1", "PG"), ("a_il", "IL")], "B": [("b1", "PG"), ("b2", "BN"), ("b_il", "IL")]}
+    rosters = pd.DataFrame([{"team": t, "player_id": pid, "name": pid, "yahoo_positions": "PG", "slot": slot}
+                            for t, ps in slots.items() for pid, slot in ps])
+    s = moves.build_state(players(["a1", "a_il", "b1", "b2", "b_il"]), pd.Series(dtype=float), 41,
+                          League("A", rosters), set(), dict.fromkeys(CATEGORIES, 1.0), "t")
+    out = moves.trades(s, top=1000)
+    assert not out.empty
+    used = {p for col in ("give", "get") for ids in out[col] for p in ids} | set(out["drop"].dropna())
+    assert used and not used & {"a_il", "b_il"}
 
 
 def test_only_positive_deltas_sorted():
