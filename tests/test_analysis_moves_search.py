@@ -14,7 +14,7 @@ def state(x_rows: dict[str, list[float]], teams: dict[str, list[str]], free_agen
           dollars: dict[str, float] | None = None) -> moves.LeagueState:
     x = pd.DataFrame.from_dict(x_rows, orient="index", columns=list(CATEGORIES))
     return moves.LeagueState(x=x, dollars=pd.Series(dollars or {}, dtype=float).reindex(x.index).fillna(0.0),
-                             teams=teams, me="A", free_agents=free_agents, tau2=np.ones(C), source="t", missing=[])
+                             teams=teams, me="A", free_agents=free_agents, tau2=np.ones(C), variance_scale=1.0, source="t", missing=[])
 
 
 def flat(v: float) -> list[float]:
@@ -131,7 +131,7 @@ def test_il_players_are_not_traded():
     rosters = pd.DataFrame([{"team": t, "player_id": pid, "name": pid, "yahoo_positions": "PG", "slot": slot}
                             for t, ps in slots.items() for pid, slot in ps])
     s = moves.build_state(players(["a1", "a_il", "b1", "b2", "b_il"]), pd.Series(dtype=float), 41,
-                          League("A", rosters), set(), dict.fromkeys(CATEGORIES, 1.0), "t")
+                          League("A", rosters), set(), dict.fromkeys(CATEGORIES, 1.0), 1.0, "t")
     out = moves.trades(s, top=1000)
     assert not out.empty
     used = {p for col in ("give", "get") for ids in out[col] for p in ids} | set(out["drop"].dropna())

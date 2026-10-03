@@ -35,7 +35,7 @@ def test_build_state_weekly_amounts_free_agents_and_missing():
     league = league_of({"A": [("a1", "PG"), ("a2", "IL"), ("ghost", "BN")], "B": [("b1", "PG")]})
     proj = proj_rows(["a1", "a2", "b1", "f1", "f2"])
     dollars = pd.Series({"a1": 30.0, "b1": 10.0, "f1": 2.0})
-    state = moves.build_state(proj, dollars, 41, league, {"a1", "b1", "f1"}, TAU2, "src")
+    state = moves.build_state(proj, dollars, 41, league, {"a1", "b1", "f1"}, TAU2, 1.0, "src")
     assert list(state.x.columns) == list(CATEGORIES)
     assert state.x.loc["a1", "pts"] == pytest.approx(10.0 * 82 / 41)
     assert state.x.loc["b1", "tov"] == pytest.approx(-1.0 * 82 / 41)
@@ -48,7 +48,7 @@ def test_build_state_weekly_amounts_free_agents_and_missing():
 
 def test_rostered_player_without_projection_is_zero_and_listed():
     league = league_of({"A": [("a1", "PG"), ("ghost", "BN")], "B": [("b1", "PG")]})
-    state = moves.build_state(proj_rows(["a1", "b1"]), pd.Series(dtype=float), 41, league, set(), TAU2, "src")
+    state = moves.build_state(proj_rows(["a1", "b1"]), pd.Series(dtype=float), 41, league, set(), TAU2, 1.0, "src")
     assert state.missing == ["ghost"]
     assert "ghost" not in state.x.index
 
@@ -83,6 +83,23 @@ def _load_env(monkeypatch, weeks_left):
     monkeypatch.setattr(moves, "weekly_variance", lambda window: TAU2)
 
 
+def test_build_state_scales_tau2_by_variance_scale():
+    league = league_of({"A": [("a1", "PG")], "B": [("b1", "PG")]})
+    state = moves.build_state(proj_rows(["a1", "b1"]), pd.Series(dtype=float), 41, league, set(), TAU2, 2.5, "src")
+    assert state.variance_scale == 2.5 and (state.tau2 == 2.5).all()
+
+
+def test_load_state_scales_tau2(conn, monkeypatch):
+    truncate_projection(conn)
+    _load_env(monkeypatch, 4)
+    league = league_of({"A": [("a1", "PG")], "B": [("b1", "PG")]})
+    write_projection(conn, 2027, proj_rows(["a1", "b1"]), "h")
+    write_values(conn, 2027, pd.DataFrame([{c: 1.0 for c in VALUE_COLUMNS} | {"player_id": p, "rank": i + 1, "method": "g"}
+                                           for i, p in enumerate(["a1", "b1"])]), "h")
+    state = moves.load_state(conn, 2027, league, "g", 3.0)
+    assert (state.tau2 == 3.0).all() and state.variance_scale == 3.0
+
+
 def test_load_state_prefers_snapshot_else_preseason(conn, monkeypatch):
     truncate_projection(conn)
     _load_env(monkeypatch, 4)
@@ -91,11 +108,11 @@ def test_load_state_prefers_snapshot_else_preseason(conn, monkeypatch):
     write_projection(conn, 2027, proj, "h")
     write_values(conn, 2027, pd.DataFrame([{c: 1.0 for c in VALUE_COLUMNS} | {"player_id": p, "rank": i + 1, "method": "g"}
                                            for i, p in enumerate(["a1", "b1"])]), "h")
-    pre = moves.load_state(conn, 2027, league, "g")
+    pre = moves.load_state(conn, 2027, league, "g", 1.0)
     assert pre.source == "A 季前預測（2027 季）"
     assert pre.x.loc["a1", "pts"] == pytest.approx(10.0 * 82 / 20)
     _snapshot(conn, date(2026, 11, 3), 10.0)
-    mid = moves.load_state(conn, 2027, league, "g")
+    mid = moves.load_state(conn, 2027, league, "g", 1.0)
     assert mid.source == "B 季中快照 2026-11-03"
     assert mid.x.loc["a1", "pts"] == pytest.approx(10.0 * 82 / 2)  # end_date >= 11-03：11-08、11-15 兩週
 
@@ -104,4 +121,4 @@ def test_load_state_without_any_projection_fails(conn, monkeypatch):
     truncate_projection(conn)
     _load_env(monkeypatch, 4)
     with pytest.raises(ValueError, match="nba-analysis project --season 2027"):
-        moves.load_state(conn, 2027, league_of({"A": [("a1", "PG")]}), "g")
+        moves.load_state(conn, 2027, league_of({"A": [("a1", "PG")]}), "g", 1.0)

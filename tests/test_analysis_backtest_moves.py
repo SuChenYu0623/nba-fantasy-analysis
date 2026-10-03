@@ -56,11 +56,11 @@ def test_simulate_league_shapes(monkeypatch):
     monkeypatch.setattr(bm, "TEAMS", 4)
     monkeypatch.setattr(bm, "ROSTER_SIZE", 5)
     weekly, weeks = _weekly_and_weeks()
-    pred, actual = bm.simulate_league(weekly, dict.fromkeys(CATEGORIES, 1.0), list(weekly.index), weeks,
-                                      np.random.default_rng(1))
+    z, actual = bm.simulate_league(weekly, dict.fromkeys(CATEGORIES, 1.0), list(weekly.index), weeks,
+                                   np.random.default_rng(1))
     pairs = 4 * 3 // 2
-    assert pred.shape == actual.shape == (3 * pairs * len(CATEGORIES),)
-    assert ((pred >= 0) & (pred <= 1)).all() and set(np.unique(actual)) <= {0.0, 0.5, 1.0}
+    assert z.shape == actual.shape == (3 * pairs * len(CATEGORIES),)
+    assert np.isfinite(z).all() and z.std() > 0 and set(np.unique(actual)) <= {0.0, 0.5, 1.0}
 
 
 def test_run_backtest_moves_writes_report(monkeypatch, tmp_path):
@@ -80,4 +80,68 @@ def test_run_backtest_moves_writes_report(monkeypatch, tmp_path):
     monkeypatch.setattr(bm, "weekly_variance", lambda window: dict.fromkeys(CATEGORIES, 1.0))
     summary, passed, report = bm.run_backtest_moves(None, tmp_path / "docs" / "backtests", params, date(2026, 10, 4), (2026,))
     assert report.exists() and "Brier" in report.read_text()
-    assert set(summary) >= {"brier", "baseline", "passed"} and summary["passed"] is passed
+    assert set(summary) >= {"brier", "baseline", "passed", "variance_scale"} and summary["passed"] is passed
+    assert summary["variance_scale"] in bm.K_GRID
+    assert ("moves" in json.loads(params.read_text())) is passed
+
+
+def _params(tmp_path):
+    params = tmp_path / "projections" / "params.json"
+    params.parent.mkdir()
+    params.write_text(json.dumps({"projection": {"decay": 0.5, "shrink_target": "league", "minutes_basis": "season",
+                                                 "age_adjust": False, "games_k": 41.0}, "valuation": {"method": "g"}}))
+    return params
+
+
+def _stub_pipeline(monkeypatch, sims):
+    """每次呼叫 simulate_league 依序回傳 sims 中的 (z, actual)。"""
+    weekly, weeks = _weekly_and_weeks(200, 1)
+    proj = weekly.reset_index().assign(games=20.0, minutes=30.0, position="G", adjusted=False)
+    for name in ("load_games", "load_bios"):
+        monkeypatch.setattr(bm.wh, name, lambda c: pd.DataFrame())
+    monkeypatch.setattr(bm.wh, "load_openers", lambda c: {2025: date(2024, 10, 22), 2026: date(2025, 10, 21)})
+    monkeypatch.setattr(bm.wh, "load_week_counts", lambda c: {2025: 20, 2026: 20})
+    monkeypatch.setattr(bm.wh, "load_player_weeks", lambda c: weeks)
+    monkeypatch.setattr(bm, "project", lambda *a, **k: proj)
+    monkeypatch.setattr(bm, "weekly_variance", lambda window: dict.fromkeys(CATEGORIES, 1.0))
+    it = iter(sims)
+    monkeypatch.setattr(bm, "simulate_league", lambda *a, **k: next(it))
+
+
+def _overconfident(seed: int, n: int = 20000, true_k: float = 3.0):
+    """實際勝率 ＝ Φ(z / √true_k)，k = 1 時預測過度極端。"""
+    rng = np.random.default_rng(seed)
+    z = rng.normal(0, 2.0, n)
+    return z, (rng.uniform(size=n) < bm.norm.cdf(z / np.sqrt(true_k))).astype(float)
+
+
+def test_run_backtest_moves_picks_k_above_one_and_writes_block(monkeypatch, tmp_path):
+    params = _params(tmp_path)
+    _stub_pipeline(monkeypatch, [_overconfident(1), _overconfident(2)])
+    summary, passed, report = bm.run_backtest_moves(None, tmp_path / "docs" / "backtests", params, date(2026, 10, 4),
+                                                    (2025, 2026), leagues=1)
+    assert passed and summary["variance_scale"] in (2.5, 3.0, 4.0)
+    block = json.loads(params.read_text())["moves"]
+    assert block == {"variance_scale": summary["variance_scale"], "report": "docs/backtests/2026-10-04-moves-calibration.md"}
+    text = report.read_text()
+    assert "跨季檢查" in text and "k ＝ 1" in text and "池化 Brier" in text
+    assert params.read_text().endswith("}\n") and "projection" in json.loads(params.read_text())
+
+
+def test_run_backtest_moves_leaves_params_untouched_when_failing(monkeypatch, tmp_path):
+    params = _params(tmp_path)
+    before = params.read_text()
+    rng = np.random.default_rng(3)
+    bad = (rng.normal(0, 2.0, 20000), (rng.uniform(size=20000) < 0.5).astype(float))  # z 與結果無關
+    _stub_pipeline(monkeypatch, [bad, bad])
+    summary, passed, _ = bm.run_backtest_moves(None, tmp_path / "docs" / "backtests", params, date(2026, 10, 4),
+                                               (2025, 2026), leagues=1)
+    assert not passed and params.read_text() == before
+
+
+def test_run_backtest_moves_k_one_when_model_is_calibrated(monkeypatch, tmp_path):
+    params = _params(tmp_path)
+    _stub_pipeline(monkeypatch, [_overconfident(4, true_k=1.0), _overconfident(5, true_k=1.0)])
+    summary, passed, _ = bm.run_backtest_moves(None, tmp_path / "docs" / "backtests", params, date(2026, 10, 4),
+                                               (2025, 2026), leagues=1)
+    assert passed and summary["variance_scale"] == 1.0

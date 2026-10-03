@@ -24,12 +24,13 @@ class LeagueState:
     me: str
     free_agents: list[str]
     tau2: np.ndarray
+    variance_scale: float
     source: str
     missing: list[str]
 
 
 def build_state(proj: pd.DataFrame, dollars: pd.Series, weeks: int, league: League, on_roster: set[str],
-                tau2: dict[str, float], source: str) -> LeagueState:
+                tau2: dict[str, float], variance_scale: float, source: str) -> LeagueState:
     """每類週量 x 以聯盟所有非 IL 球員為命中率基準（spec §4）；自由球員見 spec §3.2。"""
     weekly = weekly_expectation(proj, weeks)
     teams = league.active()
@@ -42,14 +43,15 @@ def build_state(proj: pd.DataFrame, dollars: pd.Series, weeks: int, league: Leag
         teams=teams,
         me=league.my_team,
         free_agents=sorted((set(proj["player_id"]) & on_roster) - rostered),
-        tau2=np.array([tau2[c] for c in CATEGORIES], dtype=float),
+        tau2=np.array([tau2[c] for c in CATEGORIES], dtype=float) * variance_scale,
+        variance_scale=variance_scale,
         source=source,
         missing=sorted(rostered - set(weekly.index)),
     )
 
 
-def load_state(conn, season: int, league: League, method: str) -> LeagueState:
-    """預測來源：最新的 B 快照；沒有快照時用 A 季前預測（spec §3.2）。"""
+def load_state(conn, season: int, league: League, method: str, variance_scale: float) -> LeagueState:
+    """預測來源：最新的 B 快照；沒有快照時用 A 季前預測（spec §3.2）。τ² 乘以 variance_scale（spec §4）。"""
     as_of, proj, values = read_latest_snapshot(conn, season)
     if as_of is not None:
         weeks = remaining_weeks(wh.load_fantasy_weeks(conn), season, as_of)
@@ -65,7 +67,7 @@ def load_state(conn, season: int, league: League, method: str) -> LeagueState:
     player_weeks = wh.load_player_weeks(conn)
     window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
     return build_state(proj, values.set_index("player_id")["dollars"].astype(float), weeks, league, on_roster,
-                       weekly_variance(window), source)
+                       weekly_variance(window), variance_scale, source)
 
 
 WAIVER_TOP = 20
@@ -201,7 +203,8 @@ def _names(ids, names: pd.Series) -> str:
 def render_report(state: LeagueState, base_e: float, base_cats: pd.Series, waiver_df: pd.DataFrame,
                   trades_df: pd.DataFrame, names: pd.Series, run_date: date, rosters_dirty: bool) -> str:
     """報告（spec §5.3）。"""
-    lines = [f"# {run_date} Waiver 與交易建議", "", f"- 資料來源：{state.source}", f"- 我隊：{state.me}"]
+    lines = [f"# {run_date} Waiver 與交易建議", "", f"- 資料來源：{state.source}", f"- 我隊：{state.me}",
+             f"- 波動倍數 k：{state.variance_scale}"]
     if rosters_dirty:
         lines.append("- ⚠️ league/rosters.csv 有未 commit 的修改")
     lines += ["", "## 我隊目前戰力", "", f"每週預期勝類數：{base_e:.2f} / {len(CATEGORIES)}", "",

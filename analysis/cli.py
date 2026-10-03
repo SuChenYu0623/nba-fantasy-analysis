@@ -43,6 +43,19 @@ def load_params(path: Path) -> tuple[ProjectionParams, str]:
         raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
 
 
+def load_variance_scale(path: Path) -> float:
+    try:
+        raw = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
+    if "moves" not in raw:
+        raise ValueError("params.json 沒有 moves 區塊，請先執行 nba-analysis backtest-moves")
+    try:
+        return float(raw["moves"]["variance_scale"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
+
+
 def _fail(message: str) -> None:
     typer.echo(message, err=True)
     raise typer.Exit(1)
@@ -76,15 +89,15 @@ def backtest_inseason_cmd() -> None:
 
 @app.command("backtest-moves")
 def backtest_moves_cmd() -> None:
-    """勝率模型校準：隨機聯盟 × 歷史逐週資料，報告寫到 docs/backtests/。"""
+    """勝率模型校準：隨機聯盟 × 歷史逐週資料選波動倍數 k，報告寫到 docs/backtests/；通過時更新 params.json 的 moves 區塊。"""
     if not PARAMS_PATH.exists():
         _fail(f"{PARAMS_PATH} 不存在，請先執行 nba-analysis backtest")
     with connect() as conn:
         summary, passed, report = run_backtest_moves(conn, BACKTEST_DIR, PARAMS_PATH, date.today())
     typer.echo(json.dumps(summary, indent=2, ensure_ascii=False))
     if not passed:
-        _fail(f"勝率校準明顯偏差；見 {report}")
-    typer.echo(f"勝率校準通過；報告 → {report}")
+        _fail(f"勝率校準明顯偏差；params.json 未更新；見 {report}")
+    typer.echo(f"params.json 已更新 moves 區塊（variance_scale = {summary['variance_scale']}）；報告 → {report}")
 
 
 @app.command("review-list")
@@ -193,13 +206,14 @@ def moves_cmd(season: int = typer.Option(..., help="目標季（結束年份）"
     """依聯盟名單產出 waiver 與交易建議，寫到 reports/moves_YYYY-MM-DD.md。"""
     try:
         _, method = load_params(PARAMS_PATH)
+        variance_scale = load_variance_scale(PARAMS_PATH)
     except (FileNotFoundError, ValueError) as exc:
         _fail(str(exc))
     with connect() as conn:
         players = wh.load_players(conn)
         try:
             league = load_league(ROSTERS_PATH, LEAGUE_PATH, set(players["player_id"]))
-            state = moves.load_state(conn, season, league, method)
+            state = moves.load_state(conn, season, league, method, variance_scale)
         except (LeagueError, ValueError) as exc:
             _fail(str(exc))
     base_e, base_cats = moves.current(state)
