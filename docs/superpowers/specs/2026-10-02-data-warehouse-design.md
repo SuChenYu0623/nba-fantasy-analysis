@@ -206,6 +206,7 @@ ESPN API ──ingest──▶ raw (Alembic) ──dbt run──▶ staging ─�
 | `fct_player_week` | 一位球員 × 一週 | `games_played`、`fgm`、`fga`、`ftm`、`fta`、`tpm`、`tpa`、`pts`、`reb`、`ast`、`stl`、`blk`、`tov`、`dd` |
 | `fct_team_week_schedule` | 一支球隊 × 一週（含未來賽程） | `games_scheduled`；納入範圍同 `fct_player_game` 的比賽類型 |
 | `dim_player` | 一位球員 | `player_id`、`display_name`、`current_team_id`、`position`、`jersey`、`last_game_date`、`on_current_roster`；範圍為 `stg_player_games` 與 `stg_players` 出現過的所有球員 |
+| `dim_team` | 一支球隊（最新 roster） | `team_id`、`abbreviation`、`display_name`；供 `nba-fantasy-api` 顯示球隊縮寫 |
 
 ### 7.1 規則
 

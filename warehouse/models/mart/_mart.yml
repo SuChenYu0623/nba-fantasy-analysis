@@ -34,3 +34,10 @@ models:
         data_tests: [unique, not_null]
       - name: display_name
         data_tests: [not_null]
+
+  - name: dim_team
+    columns:
+      - name: team_id
+        data_tests: [unique, not_null]
+      - name: abbreviation
+        data_tests: [not_null]
