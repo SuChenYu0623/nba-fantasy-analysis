@@ -2712,18 +2712,17 @@ merge 後執行 `venv/bin/nba db up`（套用 0007），再執行 `venv/bin/nba-
 
 ---
 
-## 待使用者確認
+## 已確認的決策（2026-10-04）
 
-以下是 spec 沒有寫明、或與實際資料有出入的地方。計畫先採用「預設」欄的做法（已寫進上方任務），改成其他選項時只動對應任務。
+以下決策已由使用者確認，並與 spec（commit `2d0a923`）一致，已寫進上方任務。
 
-| # | 問題 | 預設 | 其他選項 |
-|---|---|---|---|
-| 1 | §4.3「當天有比賽」用在**已發生日**：球隊有賽程但球員沒上場（DNP、未列傷兵）時怎麼算？ | 已發生日只有「當天有實際數據（上場時間 > 0）」的球員是候選人；沒上場的人坐板凳、不佔位置 | 依球隊賽程：DNP 的人仍可能被依價值排進先發、該格貢獻 0（比較接近「事前排好、事後才知道 DNP」，但會讓已發生的累積偏低） |
-| 2 | 每隊的 E、類別勝率、`projected` 都從**該隊自己的視角**算（自己依建議、對手依價值），所以 A、B 兩列的 `expected_wins` 相加不一定剛好是 11，對手那一列的 `projected` 也不是我方勝率所用的對手陣容 | 照 spec §5.1 的欄位存（每隊一列、各自視角）；API 的 `opponent_expected_wins` 與對手 `projected` 取對手那一列 | (a) API 以 `11 − E` 顯示對手預期勝類數（頁首 `6.4 : 4.6` 一定相加為 11）；(b) 另加欄位存「我方視角下的對手預估」（要改 §5.1 schema） |
-| 3 | §4.4 Streaming 的 ΔE 比較基準 | 目前名單、未來日子「依價值排」的 E（與換人後依價值重排同一種排法） | 用 §4.3 的建議陣容當基準：換人後只依價值重排，ΔE 會系統性偏低、建議變少 |
-| 4 | §5.1 命中率類的 `actual`／`projected`「為百分比」的數值格式 | 存比例 0–1（例如 `0.4751`），由網頁格式化 | 存 0–100（例如 `47.51`） |
-| 5 | 自由球員沒有 Yahoo 位置（`rosters.csv` 只有已被選的球員） | 用 `mart.dim_player.position`（ESPN 的 `G`／`F`／`C`；`G` 可放 PG、SG、G） | 另維護自由球員的 Yahoo 位置檔（人工成本高） |
-| 6 | `weekly.run` 是否也覆寫 `league.roster` | 是，與結果同一個 transaction（API 的 `lineup.players` 依 `league.roster.roster_order` 排序；單獨執行 `matchup` 時名單才不會過時） | 否，只由 `moves` 覆寫 |
-| 7 | §4.6 對手未定的隊，未來日子的 `recommended` | `false`（只依價值排，不是 ΔE 建議） | `true`（網頁一律從明天起標示為建議） |
-| 8 | §7 校準只選**一個** k 套用兩個檢查點 | 照 spec。controller 規劃時在 dev 資料以本計畫的程式試跑：池化 k* ＝ 2.5、判定通過；但週初檢查點偏過度自信（兩端分位差距約 0.05）、第 4 天檢查點偏保守（約 0.06），單一 k 是折衷 | 依剩餘天數（或檢查點）各選一個 k（要改 spec §4.2、§7 與 `params.json` 格式） |
-| 9 | `mart.fct_player_game` 含 NBA Cup 淘汰賽（`game_type = 'cup_knockout'`），Yahoo 不計冠軍戰 | 照原樣全部計入（每季影響 1 天、2 隊） | 排除冠軍戰（需要能分辨冠軍戰與 8 強、4 強的欄位，目前沒有） |
+1. **已發生日的候選人**：只有當天實際上場（上場時間 > 0）的球員是候選人；沒上場的人坐板凳、不佔位置。
+2. **E 不相加為 11**：每隊的 E、類別勝率、`projected` 都從該隊自己的視角算，所以 A、B 兩列的 `expected_wins` 相加不一定是 11。API 端以 `opponent_expected_wins` ＝ 11 − `expected_wins` 處理（`pairs` 以 `team_a` 視角、`expected_wins_b` ＝ 11 − `expected_wins_a`），不讀對手那一列。
+3. **Streaming 基準**：ΔE 的比較基準為目前名單、未來日子「依價值排」的 E。
+4. **命中率類數值**：`matchup_category.actual`／`projected` 的 fg_pct、ft_pct、tp_pct 存 0–1 的比例（例如 `0.4751`），API 原樣轉出，網頁以 `formatPct` 格式化。
+5. **自由球員位置**：用 `mart.dim_player.position`：G → PG、SG、G；F → SF、PF、F；C → C；皆含 Util（`lineup.eligible` 以 `-` 切開，`G-F` 為兩者聯集）。
+6. **`weekly.run` 覆寫 `league.roster`**：與結果同一個 transaction。
+7. **對手未定的隊**：未來日子的 `recommended` 為 `false`。
+8. **單一校準 k**：兩個檢查點池化選一個 k（不分檢查點各選）。dev 資料試跑：池化 k* ＝ 2.5、判定通過；週初偏過度自信、第 4 天偏保守，單一 k 是折衷。
+9. **NBA Cup 冠軍戰**：`mart.fct_player_game` 的 `cup_knockout` 全部計入，Yahoo 不計冠軍戰，列為已知資料限制（每季影響 1 天、2 隊）。
+10. **`add_games`**：存為 `int`（migration 為 `int NOT NULL`、寫入時 `int(r.add_games)`）。
