@@ -250,3 +250,73 @@ def compute(inp: WeekInputs) -> list[TeamWeek]:
             for team, ids in inp.teams.items()}
     valued = {team: _totals(inp, plan) for team, plan in base.items()}
     return [team_week(inp, team, base, valued) for team in inp.teams]
+
+
+@dataclass(frozen=True)
+class Matchup:
+    """一次執行的完整結果；資料庫與終端機摘要共用。"""
+    week: LeagueWeek
+    as_of: date
+    source: str
+    my_team: str
+    variance_scale: float
+    rosters_dirty: bool
+    teams: list[TeamWeek]
+
+    def team(self, name: str) -> TeamWeek:
+        return next(t for t in self.teams if t.team == name)
+
+
+def display(totals: np.ndarray) -> list[float | None]:
+    """顯示值（spec §5.1），依 CATEGORIES：計數類為總量（TO 為正數），命中率類為投進 ÷ 出手（0–1），沒有出手為 None。"""
+    out = []
+    for cat in CATEGORIES:
+        if cat in PCT:
+            mk, att = PCT[cat]
+            out.append(float(totals[_IDX[mk]] / totals[_IDX[att]]) if totals[_IDX[att]] > 0 else None)
+        else:
+            out.append(float(totals[_IDX[cat]]))
+    return out
+
+
+def _text(v) -> str | None:
+    """pandas 3 的字串欄位缺值是 NaN，寫入資料庫要轉成 NULL。"""
+    return v if pd.notna(v) else None
+
+
+def write_matchup(conn, m: Matchup) -> int:
+    """新增一組 matchup_* 紀錄（spec §5.1）：12 隊在單一 transaction、不刪舊資料。回傳 run_id。"""
+    w = m.week
+    with conn.transaction():
+        run_id = conn.execute(
+            "INSERT INTO projection.matchup_run (season, week, week_start, week_end, as_of, source, my_team, "
+            "variance_scale, rosters_dirty) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (w.season, w.week, w.start, w.end, m.as_of, m.source, m.my_team, float(m.variance_scale), m.rosters_dirty),
+        ).fetchone()[0]
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO projection.matchup_team (run_id, team, opponent, expected_wins, games_played, games_remaining) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                [(run_id, t.team, t.opponent,
+                  None if t.expected_wins is None else float(t.expected_wins), t.played, t.remaining) for t in m.teams],
+            )
+            cur.executemany(
+                "INSERT INTO projection.matchup_category (run_id, team, category, actual, projected, win_prob) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                [(run_id, t.team, cat, actual, projected, None if t.win_probs is None else float(t.win_probs[i]))
+                 for t in m.teams
+                 for i, (cat, actual, projected) in enumerate(zip(CATEGORIES, display(t.actual), display(t.projected)))],
+            )
+            cur.executemany(
+                "INSERT INTO projection.matchup_lineup (run_id, team, game_date, player_id, slot, recommended) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                [(run_id, t.team, day, pid, slot, t.recommended and day > m.as_of)
+                 for t in m.teams for day, slots in t.lineup.items() for pid, slot in slots.items()],
+            )
+            cur.executemany(
+                "INSERT INTO projection.matchup_stream (run_id, team, rank, add_id, drop_id, add_games, delta, gain_cat, "
+                "loss_cat) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                [(run_id, t.team, i, r.add, r.drop, int(r.add_games), float(r.delta), _text(r.gain_cat), _text(r.loss_cat))
+                 for t in m.teams for i, r in enumerate(t.streams.itertuples(index=False), start=1)],
+            )
+    return run_id

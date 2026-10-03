@@ -35,7 +35,7 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 | `raw` | Alembic（`migrations/`） | ESPN 原始回傳（JSONB），只新增不覆蓋 |
 | `staging` | dbt（`warehouse/models/staging`） | `stg_games`、`stg_player_games`、`stg_players`、`stg_player_bio`、`stg_injuries`、`stg_news`、`stg_news_athletes` |
 | `mart` | dbt（`warehouse/models/mart`） | `dim_fantasy_week`、`dim_player`、`dim_team`、`fct_player_game`、`fct_player_week`、`fct_team_game`、`fct_team_week_schedule` |
-| `projection` | Alembic + analysis | 分析結果：預測、估值、季中快照、交易建議 |
+| `projection` | Alembic + analysis | 分析結果：預測、估值、季中快照、交易建議、每週對戰 |
 | `league` | Alembic + analysis | 聯盟名單，`nba-analysis moves` 每次覆寫 |
 
 fantasy 週定義在 `warehouse/seeds/fantasy_weeks.csv`（美東時間週一至週日）；聯盟有合併週時直接改這個檔案。
