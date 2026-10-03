@@ -19,7 +19,7 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 
 | 指令 | 作用 |
 |---|---|
-| `venv/bin/nba db up` | 執行 migration（建立／升級 raw schema） |
+| `venv/bin/nba db up` | 執行 Alembic migration（建立／升級 raw、projection、league schema） |
 | `venv/bin/nba backfill --season 2026` | 回填整季（`season` 為結束年份：2025 = 2024-25）。可中斷後接續執行 |
 | `venv/bin/nba backfill --season 2027` | 開季前抓下 2026-27 整季賽程 |
 | `venv/bin/nba update` | 每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照（例行賽期間）→ waiver 與交易建議（寫入資料庫）→ 備份 |
@@ -35,6 +35,8 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 | `raw` | Alembic（`migrations/`） | ESPN 原始回傳（JSONB），只新增不覆蓋 |
 | `staging` | dbt（`warehouse/models/staging`） | `stg_games`、`stg_player_games`、`stg_players`、`stg_player_bio`、`stg_injuries`、`stg_news`、`stg_news_athletes` |
 | `mart` | dbt（`warehouse/models/mart`） | `dim_fantasy_week`、`dim_player`、`dim_team`、`fct_player_game`、`fct_player_week`、`fct_team_game`、`fct_team_week_schedule` |
+| `projection` | Alembic + analysis | 分析結果：預測、估值、季中快照、交易建議 |
+| `league` | Alembic + analysis | 聯盟名單，`nba-analysis moves` 每次覆寫 |
 
 fantasy 週定義在 `warehouse/seeds/fantasy_weeks.csv`（美東時間週一至週日）；聯盟有合併週時直接改這個檔案。
 
@@ -66,6 +68,8 @@ venv/bin/pytest
 | `venv/bin/nba-analysis value --season 2027` | 算分數、整季排名、每場排名（所有球員出賽場數視為相同，不算金額）、拍賣金額，寫入 `projection.player_value`，排名表輸出到 `reports/values_2027.md` |
 | `venv/bin/nba-analysis inseason --season 2027 [--as-of YYYY-MM-DD]` | 產生當日（或指定日）季中快照：剩餘賽季預測與估值（含每場排名）。`nba update` 會自動執行 |
 | `venv/bin/nba-analysis moves --season 2027` | 依 `league/rosters.csv` 對 12 隊各算一次 waiver 與交易建議：每隊新增一組到 `projection.moves_run`／`moves_waiver`／`moves_trade`／`moves_missing`（`team` 為該組的視角隊伍，12 組共用同一個 `run_at`，舊結果保留），並把名單現況整表覆寫到 `league.roster`；我隊的結果寫到 `reports/moves_YYYY-MM-DD.md`；交易分兩張表：全部交易（每個對象、收到組合只留最佳一筆）與金額差 ≤ +$5 的接近等值交易；`nba update` 會自動執行（只寫資料庫，不產報告） |
+
+新版本 migration 後，執行 `nba update` / `nba-analysis value` / `nba-analysis moves` 前需先執行 `venv/bin/nba db up`；執行順序為：`nba db up` → `nba-analysis value --season <季>` (填充每場估值) → `nba-analysis moves --season <季>` (寫入 league.roster 與 12 隊資料)。
 
 聯盟名單寫在 `league/rosters.csv`（`team`、`player_id`、`name`、`yahoo_positions`、`slot`），我隊隊名寫在 `league/league.json`。名單有異動時直接修改並 commit；`slot` 為 `IL` 的球員不計入戰力。每次執行 `moves` 都會把名單現況整表覆寫到 `league.roster`（`roster_order` 為名單檔的列序，從 1 起；API 讀這張表並依它排序）。評估標準是該隊每週對 11 隊的預期勝類數（設計：`docs/superpowers/specs/2026-10-03-waiver-trade-design.md`）。
 
