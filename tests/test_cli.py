@@ -7,6 +7,7 @@ import ingest.cli as cli
 from analysis.inseason import RunResult
 from analysis.league import LeagueError
 from analysis.moves import RunResult as MovesResult
+from analysis.weekly import RunResult as MatchupResult
 from ingest import pipeline
 from ingest.pipeline import RunStats
 from tests.support import truncate_projection
@@ -54,6 +55,15 @@ def env(monkeypatch, settings, test_db, conn):
         return calls.get("moves_result", MovesResult(False, "skipped: test"))
 
     monkeypatch.setattr(cli.analysis_moves, "run", fake_moves)
+    calls["matchup"] = []
+
+    def fake_matchup(conn, season, as_of, *paths):
+        calls["matchup"].append((season, as_of, len(calls["moves"])))
+        if calls.get("matchup_raise"):
+            raise calls["matchup_raise"]
+        return calls.get("matchup_result", MatchupResult(False, "skipped: test"))
+
+    monkeypatch.setattr(cli.analysis_weekly, "run", fake_matchup)
     return calls
 
 
@@ -200,6 +210,7 @@ def test_update_skips_inseason_when_dbt_test_fails(env, conn, monkeypatch):
     runner.invoke(cli.app, ["update"])
     assert env["inseason"] == []
     assert env["moves"] == []
+    assert env["matchup"] == []
 
 
 def test_backfill_does_not_run_inseason(env, conn, monkeypatch):
@@ -207,6 +218,7 @@ def test_backfill_does_not_run_inseason(env, conn, monkeypatch):
     runner.invoke(cli.app, ["backfill", "--season", "2026"])
     assert env["inseason"] == []
     assert env["moves"] == []
+    assert env["matchup"] == []
 
 
 def test_update_writes_moves_after_inseason(env, conn, monkeypatch):
@@ -271,3 +283,51 @@ def test_update_moves_failure_keeps_inseason_snapshot(env, conn, monkeypatch):
     runner.invoke(cli.app, ["update"])
     assert conn.execute("SELECT count(*) FROM projection.player_prior").fetchone() == (1,)
     assert last_run(conn)[2] == "partial"
+
+
+MATCHUP_MESSAGE = ("wrote matchup for season 2027 week 3 (2026-11-02 – 2026-11-08) from A 季前預測（2027 季）: "
+                   "IU 信徒 vs Evan E = 6.10")
+
+
+def test_update_writes_matchup_after_moves(env, conn, monkeypatch):
+    env["matchup_result"] = MatchupResult(True, MATCHUP_MESSAGE)
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats({"espn_news": 1}, []))
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code == 0, result.output
+    assert len(env["matchup"]) == 1 and env["matchup"][0][2] == 1  # 交易建議已先執行
+    assert env["matchup"][0][0] == cli.analysis_inseason.season_of(env["matchup"][0][1])
+    assert last_run(conn)[2:4] == ("success", {"espn_news": 1, "matchup_run": 1})
+    assert last_run(conn)[1]["matchup"] == MATCHUP_MESSAGE
+    assert f"matchup: {MATCHUP_MESSAGE}" in result.output
+    assert env["backup"] == 1
+
+
+def test_update_skipped_matchup_is_success(env, conn, monkeypatch):
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code == 0
+    assert "matchup: skipped: test" in result.output
+    assert last_run(conn)[1]["matchup"] == "skipped: test" and "matchup_run" not in last_run(conn)[3]
+
+
+def test_update_matchup_failure_is_partial_and_still_backs_up(env, conn, monkeypatch):
+    env["matchup_raise"] = ValueError("weeks.csv: missing columns ['playoff']")
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code == 1
+    args, status, counts, errors = last_run(conn)[1:5]
+    assert status == "partial" and "matchup_run" not in counts and "matchup" not in args
+    assert errors[0]["table"] == "matchup" and "playoff" in errors[0]["error"]
+    assert args["moves"] == "skipped: test"
+    assert env["backup"] == 1
+
+
+def test_update_runs_matchup_after_moves_failure(env, conn, monkeypatch):
+    env["moves_raise"] = RuntimeError("moves boom")
+    env["matchup_result"] = MatchupResult(True, MATCHUP_MESSAGE)
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code == 1
+    args, status, counts, errors = last_run(conn)[1:5]
+    assert status == "partial" and [e["table"] for e in errors] == ["moves"]
+    assert counts == {"matchup_run": 1} and args["matchup"] == MATCHUP_MESSAGE

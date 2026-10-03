@@ -22,11 +22,12 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 | `venv/bin/nba db up` | 執行 Alembic migration（建立／升級 raw、projection、league schema） |
 | `venv/bin/nba backfill --season 2026` | 回填整季（`season` 為結束年份：2025 = 2024-25）。可中斷後接續執行 |
 | `venv/bin/nba backfill --season 2027` | 開季前抓下 2026-27 整季賽程 |
-| `venv/bin/nba update` | 每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照（例行賽期間）→ waiver 與交易建議（寫入資料庫）→ 備份 |
+| `venv/bin/nba update` | 每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照（例行賽期間）→ waiver 與交易建議（寫入資料庫）→ 每週對戰（寫入資料庫）→ 備份 |
 | `venv/bin/nba fetch-bios` | 補抓缺出生日期的球員（ESPN core API），供年齡曲線使用 |
 | `venv/bin/nba backup` | `pg_dump` 到 `backups/`，保留最近 14 份 |
 
 每次執行都記錄在 `raw.ingest_run`；結束碼非 0 代表 `partial` 或 `failed`，錯誤明細在該表的 `errors` 欄位。`nba update` 的季中快照結果（寫入或略過的原因）記在 `args.inseason`；waiver 與交易建議的結果記在 `args.moves`，寫入時 `counts.moves_run` 為 12（每隊一組）。`league/rosters.csv`、`league/league.json`、`params.json` 的 `moves` 區塊或該季預測不存在時略過建議，不算錯誤；季中快照略過或失敗時仍會重算建議（沒有快照就用季前預測）。
+本週對戰的結果記在 `args.matchup`，寫入時 `counts.matchup_run` 為 1；`league/weeks.csv`、`league/schedule.csv`、名單檔、`league.json`、`params.json` 的 `matchup` 區塊或該季預測不存在，或已過最後一週時略過，不算錯誤；季中快照或交易建議略過、失敗時仍會執行。
 
 ## 分層
 
@@ -69,7 +70,7 @@ venv/bin/pytest
 | `venv/bin/nba-analysis value --season 2027` | 算分數、整季排名、每場排名（所有球員出賽場數視為相同，不算金額）、拍賣金額，寫入 `projection.player_value`，排名表輸出到 `reports/values_2027.md` |
 | `venv/bin/nba-analysis inseason --season 2027 [--as-of YYYY-MM-DD]` | 產生當日（或指定日）季中快照：剩餘賽季預測與估值（含每場排名）。`nba update` 會自動執行 |
 | `venv/bin/nba-analysis moves --season 2027` | 依 `league/rosters.csv` 對 12 隊各算一次 waiver 與交易建議：每隊新增一組到 `projection.moves_run`／`moves_waiver`／`moves_trade`／`moves_missing`（`team` 為該組的視角隊伍，12 組共用同一個 `run_at`，舊結果保留），並把名單現況整表覆寫到 `league.roster`；我隊的結果寫到 `reports/moves_YYYY-MM-DD.md`；交易分兩張表：全部交易（每個對象、收到組合只留最佳一筆）與金額差 ≤ +$5 的接近等值交易；`nba update` 會自動執行（只寫資料庫，不產報告） |
-| `venv/bin/nba-analysis matchup --season 2027` | 本週 H2H 對戰（設計：`docs/superpowers/specs/2026-10-04-weekly-matchup-design.md`）：依 `league/weeks.csv` 取包含明天的那一週、依 `league/schedule.csv` 取對手，12 隊各算一次 11 類勝率與預期勝類數、每日先發（明天起為我方建議）與 streaming，新增一組到 `projection.matchup_run`／`matchup_team`／`matchup_category`／`matchup_lineup`／`matchup_stream`（舊結果保留），並覆寫 `league.roster`；終端機印出我隊摘要；需要 `params.json` 的 `matchup` 區塊 |
+| `venv/bin/nba-analysis matchup --season 2027` | 本週 H2H 對戰（設計：`docs/superpowers/specs/2026-10-04-weekly-matchup-design.md`）：依 `league/weeks.csv` 取包含明天的那一週、依 `league/schedule.csv` 取對手，12 隊各算一次 11 類勝率與預期勝類數、每日先發（明天起為我方建議）與 streaming，新增一組到 `projection.matchup_run`／`matchup_team`／`matchup_category`／`matchup_lineup`／`matchup_stream`（舊結果保留），並覆寫 `league.roster`；終端機印出我隊摘要；需要 `params.json` 的 `matchup` 區塊；`nba update` 會自動執行（只寫資料庫，不印摘要） |
 
 新版本 migration 後，執行 `nba update` / `nba-analysis value` / `nba-analysis moves` / `nba-analysis matchup` 前需先執行 `venv/bin/nba db up`；執行順序為：`nba db up` → `nba-analysis value --season <季>` (填充每場估值) → `nba-analysis moves --season <季>` (寫入 league.roster 與 12 隊資料) → `nba-analysis matchup --season <季>`（寫入本週對戰）。
 
