@@ -32,13 +32,24 @@ def test_render_report_sections():
     assert "Bravo" not in near and "（沒有能提升的交易）" in near  # b1 金額差 +8 超過門檻
 
 
-def test_compute_matches_search_functions():
-    s = small_state()
+def test_compute_cuts_both_tables_from_the_full_pool():
+    rng = np.random.default_rng(1)
+    teams = {t: [f"{t}{i}" for i in range(6)] for t in "ABC"}
+    ids = [p for v in teams.values() for p in v] + ["f"]
+    x = pd.DataFrame(rng.normal(0, 3, (len(ids), C)), index=ids, columns=list(CATEGORIES))
+    s = moves.LeagueState(x=x, dollars=pd.Series(rng.uniform(0, 30, len(ids)), index=ids), teams=teams, me="A",
+                          free_agents=["f"], tau2=np.ones(C) * 20, variance_scale=2.0, source="t", missing=[])
     m = moves.compute(s, False)
     e, cats = moves.current(s)
     assert m.state is s and m.expected_wins == e and m.category_rates.equals(cats) and m.rosters_dirty is False
-    assert m.waiver.equals(moves.waiver(s)) and m.trades.equals(moves.trades(s))
-    assert m.near_even.equals(moves.trades(s, max_dollar_gain=moves.NEAR_EVEN_MAX))
+    assert m.waiver.equals(moves.waiver(s))
+    full = moves.trades(s, top=10**6)
+    near = full[full["dollar_diff"] <= moves.NEAR_EVEN_MAX]
+    assert len(full) > moves.TRADE_TOP
+    assert m.trades.equals(full.head(moves.TRADE_TOP).reset_index(drop=True))
+    assert m.near_even.equals(near.head(moves.TRADE_TOP).reset_index(drop=True))
+    main_keys = set(zip(m.trades["team"], m.trades["get"]))
+    assert any(k not in main_keys for k in zip(m.near_even["team"], m.near_even["get"]))
 
 
 def test_compute_searches_trades_once(monkeypatch):
