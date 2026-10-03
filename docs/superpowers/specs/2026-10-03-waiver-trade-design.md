@@ -94,7 +94,7 @@
 5. 接近等值的交易（金額差 ≤ +$5）：欄位同上。
 6. 名單上找不到預測的球員，附所屬隊名。
 
-指令：`nba-analysis moves --season 2027`。
+指令：`nba-analysis moves --season 2027`。同一份結果也新增一組到 `projection.moves_*`（2026-10-03 追加，設計見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-inseason-moves-web-design.md` §3.1）。
 
 ## 6. 勝率校準驗證
 
@@ -146,5 +146,5 @@ analysis/
 
 - 每日先發位置安排、每週換人次數策略（D）
 - 交易對方的補人／丟人、對方是否接受
-- 網頁與 API 顯示
+- 網頁與 API 顯示（2026-10-03 起結果寫入資料庫，API 與網頁見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-inseason-moves-web-design.md`）
 - 位置資格對估值的影響

@@ -1,7 +1,11 @@
 """Waiver 與交易建議（C spec §3–§5）：以我隊每週對 11 隊的預期勝類數評估。"""
+import json
+import math
+import subprocess
 from dataclasses import dataclass
 from datetime import date
 from itertools import combinations, product
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -10,7 +14,7 @@ from psycopg.types.json import Jsonb
 from analysis import data as wh
 from analysis.categories import CATEGORIES
 from analysis.inseason import remaining_weeks
-from analysis.league import League
+from analysis.league import League, load_league
 from analysis.matchup import expected_wins, team_amounts, win_probs
 from analysis.projection import TRAIN_SEASONS
 from analysis.store import read_latest_snapshot, read_projection, read_values
@@ -54,6 +58,10 @@ def build_state(proj: pd.DataFrame, dollars: pd.Series, weeks: int, league: Leag
     )
 
 
+class NoProjectionError(ValueError):
+    """該季沒有 B 快照也沒有 A 季前預測。"""
+
+
 def load_state(conn, season: int, league: League, method: str, variance_scale: float) -> LeagueState:
     """預測來源：最新的 B 快照；沒有快照時用 A 季前預測（spec §3.2）。τ² 乘以 variance_scale（spec §4）。"""
     as_of, proj, values = read_latest_snapshot(conn, season)
@@ -63,7 +71,7 @@ def load_state(conn, season: int, league: League, method: str, variance_scale: f
     else:
         proj, values = read_projection(conn, season), read_values(conn, season, method)
         if proj.empty:
-            raise ValueError(f"season {season} 沒有預測，請先執行 nba-analysis project --season {season}")
+            raise NoProjectionError(f"season {season} 沒有預測，請先執行 nba-analysis project --season {season}")
         weeks = wh.load_week_counts(conn)[season]
         source = f"A 季前預測（{season} 季）"
     players = wh.load_players(conn)
@@ -223,6 +231,12 @@ class Moves:
     rosters_dirty: bool
 
 
+def compute(state: LeagueState, rosters_dirty: bool) -> Moves:
+    """算一次：我隊戰力、waiver、全部交易、接近等值交易（C spec §5）。"""
+    e, cats = current(state)
+    return Moves(state, e, cats, waiver(state), trades(state), trades(state, max_dollar_gain=NEAR_EVEN_MAX), rosters_dirty)
+
+
 def _category(label: str) -> str | None:
     return None if label == NO_CATEGORY else label
 
@@ -263,20 +277,20 @@ def _names(ids, names: pd.Series) -> str:
     return "、".join(str(names.get(i, i)) for i in ids if i is not None)
 
 
-def render_report(state: LeagueState, base_e: float, base_cats: pd.Series, waiver_df: pd.DataFrame,
-                  trades_df: pd.DataFrame, near_even_df: pd.DataFrame, names: pd.Series, run_date: date, rosters_dirty: bool) -> str:
-    """報告（spec §5.3）。"""
+def render_report(m: Moves, names: pd.Series, run_date: date) -> str:
+    """報告（C spec §5.3）。"""
+    state = m.state
     lines = [f"# {run_date} Waiver 與交易建議", "", f"- 資料來源：{state.source}", f"- 我隊：{state.me}",
              f"- 波動倍數 k：{state.variance_scale}"]
-    if rosters_dirty:
+    if m.rosters_dirty:
         lines.append("- ⚠️ league/rosters.csv 有未 commit 的修改")
-    lines += ["", "## 我隊目前戰力", "", f"每週預期勝類數：{base_e:.2f} / {len(CATEGORIES)}", "",
+    lines += ["", "## 我隊目前戰力", "", f"每週預期勝類數：{m.expected_wins:.2f} / {len(CATEGORIES)}", "",
               "| 類別 | 對 11 隊平均勝率 |", "|---|---|"]
-    lines += [f"| {c} | {base_cats[c]:.2f} |" for c in CATEGORIES]
+    lines += [f"| {c} | {m.category_rates[c]:.2f} |" for c in CATEGORIES]
     lines += ["", "## Waiver 建議", "", "| 撿 | 丟 | ΔE | 改善最多 | 變差最多 |", "|---|---|---|---|---|"]
     lines += [f"| {_names([r.add], names)} | {_names([r.drop], names)} | {r.delta:+.3f} | {r.gain_cat} | {r.loss_cat} |"
-              for r in waiver_df.itertuples(index=False)] or ["| （沒有能提升的 waiver） | | | | |"]
-    for title, df in (("交易建議", trades_df), (f"接近等值的交易（金額差 ≤ +${NEAR_EVEN_MAX:.0f}）", near_even_df)):
+              for r in m.waiver.itertuples(index=False)] or ["| （沒有能提升的 waiver） | | | | |"]
+    for title, df in (("交易建議", m.trades), (f"接近等值的交易（金額差 ≤ +${NEAR_EVEN_MAX:.0f}）", m.near_even)):
         lines += ["", f"## {title}", "", "| 對象 | 給出 | 收到 | 補入 | 丟掉 | ΔE | 改善最多 | 變差最多 | 金額差 |",
                   "|---|---|---|---|---|---|---|---|---|"]
         lines += [f"| {r.team} | {_names(r.give, names)} | {_names(r.get, names)} | {_names([r.fill], names) or '—'} | "
@@ -285,3 +299,56 @@ def render_report(state: LeagueState, base_e: float, base_cats: pd.Series, waive
     lines += ["", "## 名單上找不到預測的球員", ""]
     lines += [f"- {_names([p], names)}（{team}，{p}）" for p, team in state.missing] or ["- （無）"]
     return "\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True)
+class RunResult:
+    written: bool
+    message: str
+    moves: Moves | None = None
+
+
+def load_moves_params(path: Path) -> tuple[str, float | None]:
+    """讀一次 params.json，回傳 (valuation.method, moves.variance_scale；沒有 moves 區塊時為 None)。"""
+    if not path.exists():
+        raise FileNotFoundError(f"{path} 不存在，請先執行 nba-analysis backtest")
+    try:
+        raw = json.loads(path.read_text())
+        method = raw["valuation"]["method"]
+        if "moves" not in raw:
+            return method, None
+        scale = float(raw["moves"]["variance_scale"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("params.json is invalid: moves.variance_scale must be a positive number")
+    return method, scale
+
+
+def rosters_dirty(rosters_path: Path, league_path: Path) -> bool:
+    """名單檔或 league.json 有未 commit 的修改；git 不存在或不在 repo 內時視為 False。"""
+    try:
+        out = subprocess.run(["git", "status", "--porcelain", "--", str(rosters_path), str(league_path)],
+                             cwd=rosters_path.parent, capture_output=True, text=True)
+    except OSError:
+        return False
+    return bool(out.stdout.strip())
+
+
+def run(conn, season: int, params_path: Path, rosters_path: Path, league_path: Path) -> RunResult:
+    """算 waiver 與交易建議並新增一組 moves_*（web spec §3.2）；`nba-analysis moves` 與 `nba update` 共用。
+    名單檔、league.json、params.json 的 moves 區塊或該季預測不存在時回傳略過原因；其他問題直接拋出。"""
+    for path in (rosters_path, league_path):
+        if not path.exists():
+            return RunResult(False, f"skipped: {path.name} not found")
+    method, variance_scale = load_moves_params(params_path)
+    if variance_scale is None:
+        return RunResult(False, "skipped: params.json has no moves block; run nba-analysis backtest-moves")
+    league = load_league(rosters_path, league_path, set(wh.load_players(conn)["player_id"]))
+    try:
+        state = load_state(conn, season, league, method, variance_scale)
+    except NoProjectionError as exc:
+        return RunResult(False, f"skipped: {exc}")
+    m = compute(state, rosters_dirty(rosters_path, league_path))
+    run_id = write_moves(conn, season, m)
+    return RunResult(True, f"wrote moves run {run_id} for season {season} from {state.source}: E = {m.expected_wins:.2f}", m)

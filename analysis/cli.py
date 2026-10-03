@@ -1,6 +1,4 @@
 import json
-import math
-import subprocess
 from datetime import date, datetime
 from pathlib import Path
 
@@ -15,7 +13,6 @@ from analysis.backtest_moves import run_backtest_moves
 from analysis.db import connect
 from analysis.inseason import today_et
 from analysis.inseason_adjustments import InseasonAdjustmentError
-from analysis.league import LeagueError, load_league
 from analysis.projection import TRAIN_SEASONS, ProjectionParams, project_with_prior
 from analysis.review import current_players, missing_bios, review_list
 from analysis.store import params_hash, read_prior, read_projection, write_prior, write_projection, write_values
@@ -42,22 +39,6 @@ def load_params(path: Path) -> tuple[ProjectionParams, str]:
         return ProjectionParams(**raw["projection"]), raw["valuation"]["method"]
     except (KeyError, TypeError, json.JSONDecodeError) as exc:
         raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
-
-
-def load_variance_scale(path: Path) -> float:
-    try:
-        raw = json.loads(path.read_text())
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
-    if "moves" not in raw:
-        raise ValueError("params.json 沒有 moves 區塊，請先執行 nba-analysis backtest-moves")
-    try:
-        scale = float(raw["moves"]["variance_scale"])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
-    if not math.isfinite(scale) or scale <= 0:
-        raise ValueError("params.json is invalid: moves.variance_scale must be a positive number")
-    return scale
 
 
 def _fail(message: str) -> None:
@@ -199,36 +180,20 @@ def inseason_cmd(season: int = typer.Option(..., help="目標季（結束年份�
     typer.echo(result.message)
 
 
-def _rosters_dirty() -> bool:
-    try:
-        out = subprocess.run(["git", "status", "--porcelain", "--", str(ROSTERS_PATH), str(LEAGUE_PATH)],
-                             cwd=ROOT, capture_output=True, text=True)
-    except OSError:
-        return False
-    return bool(out.stdout.strip())
-
-
 @app.command("moves")
 def moves_cmd(season: int = typer.Option(..., help="目標季（結束年份）")) -> None:
-    """依聯盟名單產出 waiver 與交易建議，寫到 reports/moves_YYYY-MM-DD.md。"""
-    try:
-        _, method = load_params(PARAMS_PATH)
-        variance_scale = load_variance_scale(PARAMS_PATH)
-    except (FileNotFoundError, ValueError) as exc:
-        _fail(str(exc))
+    """依聯盟名單產出 waiver 與交易建議：新增一組到 projection.moves_*，並寫 reports/moves_YYYY-MM-DD.md。"""
     with connect() as conn:
-        players = wh.load_players(conn)
         try:
-            league = load_league(ROSTERS_PATH, LEAGUE_PATH, set(players["player_id"]))
-            state = moves.load_state(conn, season, league, method, variance_scale)
-        except (LeagueError, ValueError) as exc:
+            result = moves.run(conn, season, PARAMS_PATH, ROSTERS_PATH, LEAGUE_PATH)
+        except (FileNotFoundError, ValueError) as exc:
             _fail(str(exc))
-    base_e, base_cats = moves.current(state)
-    names = players.set_index("player_id")["display_name"]
+        if not result.written:
+            _fail(result.message)
+        names = wh.load_players(conn).set_index("player_id")["display_name"]
     run_date = today_et()
-    text = moves.render_report(state, base_e, base_cats, moves.waiver(state), moves.trades(state),
-                               moves.trades(state, max_dollar_gain=moves.NEAR_EVEN_MAX), names, run_date, _rosters_dirty())
     REPORTS_DIR.mkdir(exist_ok=True)
     out = REPORTS_DIR / f"moves_{run_date}.md"
-    out.write_text(text)
-    typer.echo(f"每週預期勝類數 {base_e:.2f}（{state.source}）→ {out}")
+    out.write_text(moves.render_report(result.moves, names, run_date))
+    typer.echo(result.message)
+    typer.echo(f"每週預期勝類數 {result.moves.expected_wins:.2f}（{result.moves.state.source}）→ {out}")

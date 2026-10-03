@@ -3,12 +3,12 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
-import pytest
 from typer.testing import CliRunner
 
 import analysis.cli as cli
 from analysis import moves
 from analysis.categories import CATEGORIES
+from analysis.league import LeagueError
 
 C = len(CATEGORIES)
 runner = CliRunner()
@@ -22,10 +22,8 @@ def small_state():
 
 
 def test_render_report_sections():
-    s = small_state()
-    e, cats = moves.current(s)
     names = pd.Series({"a1": "Alpha", "b1": "Bravo", "f": "Foxtrot", "ghost": "Ghost"})
-    text = moves.render_report(s, e, cats, moves.waiver(s), moves.trades(s), moves.trades(s, max_dollar_gain=moves.NEAR_EVEN_MAX), names, date(2026, 11, 4), True)
+    text = moves.render_report(moves.compute(small_state(), True), names, date(2026, 11, 4))
     for expected in ("# 2026-11-04 Waiver 與交易建議", "B 季中快照 2026-11-03", "league/rosters.csv 有未 commit 的修改",
                      "- 波動倍數 k：2.5", "## 我隊目前戰力", "## Waiver 建議", "Foxtrot", "## 交易建議", "Bravo", "## 名單上找不到預測的球員", "Ghost（B，ghost）"):
         assert expected in text
@@ -34,61 +32,49 @@ def test_render_report_sections():
     assert "Bravo" not in near and "（沒有能提升的交易）" in near  # b1 金額差 +8 超過門檻
 
 
-def test_moves_command_writes_report(monkeypatch, tmp_path):
+def test_compute_matches_search_functions():
     s = small_state()
+    m = moves.compute(s, False)
+    e, cats = moves.current(s)
+    assert m.state is s and m.expected_wins == e and m.category_rates.equals(cats) and m.rosters_dirty is False
+    assert m.waiver.equals(moves.waiver(s)) and m.trades.equals(moves.trades(s))
+    assert m.near_even.equals(moves.trades(s, max_dollar_gain=moves.NEAR_EVEN_MAX))
+
+
+def _cli_env(monkeypatch, tmp_path, run):
     monkeypatch.setattr(cli, "connect", lambda: nullcontext(object()))
     monkeypatch.setattr(cli, "REPORTS_DIR", tmp_path)
-    monkeypatch.setattr(cli, "PARAMS_PATH", tmp_path / "params.json")
-    (tmp_path / "params.json").write_text('{"projection": {"decay": 0.5, "shrink_target": "league", "minutes_basis": "season", '
-                                          '"age_adjust": false}, "valuation": {"method": "g"}, "moves": {"variance_scale": 2.5}}')
+    monkeypatch.setattr(cli.moves, "run", run)
     monkeypatch.setattr(cli.wh, "load_players", lambda c: pd.DataFrame({"player_id": ["a1", "b1", "f"],
                                                                          "display_name": ["Alpha", "Bravo", "Foxtrot"]}))
-    monkeypatch.setattr(cli, "load_league", lambda r, l, known: object())
-    monkeypatch.setattr(cli.moves, "load_state", lambda conn, season, league, method, k: s)
     monkeypatch.setattr(cli, "today_et", lambda: date(2026, 11, 4))
-    monkeypatch.setattr(cli, "_rosters_dirty", lambda: False)
+
+
+def test_moves_command_writes_db_and_report(monkeypatch, tmp_path):
+    m = moves.compute(small_state(), False)
+    seen = {}
+
+    def fake_run(conn, season, params_path, rosters_path, league_path):
+        seen.update(season=season, paths=(params_path, rosters_path, league_path))
+        return moves.RunResult(True, "wrote moves run 7 for season 2027", m)
+
+    _cli_env(monkeypatch, tmp_path, fake_run)
     result = runner.invoke(cli.app, ["moves", "--season", "2027"])
     assert result.exit_code == 0, result.output
-    assert (tmp_path / "moves_2026-11-04.md").exists()
-    assert "每週預期勝類數" in result.output
+    assert seen == {"season": 2027, "paths": (cli.PARAMS_PATH, cli.ROSTERS_PATH, cli.LEAGUE_PATH)}
+    assert "Foxtrot" in (tmp_path / "moves_2026-11-04.md").read_text()
+    assert "wrote moves run 7" in result.output and "每週預期勝類數" in result.output
 
 
-def test_moves_command_reports_league_errors(monkeypatch, tmp_path):
-    monkeypatch.setattr(cli, "connect", lambda: nullcontext(object()))
-    monkeypatch.setattr(cli, "PARAMS_PATH", tmp_path / "params.json")
-    (tmp_path / "params.json").write_text('{"projection": {"decay": 0.5, "shrink_target": "league", "minutes_basis": "season", '
-                                          '"age_adjust": false}, "valuation": {"method": "g"}, "moves": {"variance_scale": 2.0}}')
-    monkeypatch.setattr(cli.wh, "load_players", lambda c: pd.DataFrame({"player_id": [], "display_name": []}))
-    monkeypatch.setattr(cli, "ROSTERS_PATH", tmp_path / "none.csv")
+def test_moves_command_fails_on_skip_or_error_without_report(monkeypatch, tmp_path):
+    _cli_env(monkeypatch, tmp_path, lambda *a: moves.RunResult(False, "skipped: rosters.csv not found"))
     result = runner.invoke(cli.app, ["moves", "--season", "2027"])
-    assert result.exit_code == 1 and "不存在" in result.output and "Traceback" not in result.output
+    assert result.exit_code == 1 and "rosters.csv not found" in result.output
 
+    def bad(*a):
+        raise LeagueError("line 2: unknown player_id x")
 
-def test_moves_command_requires_moves_block(monkeypatch, tmp_path):
-    monkeypatch.setattr(cli, "PARAMS_PATH", tmp_path / "params.json")
-    block = ('{"projection": {"decay": 0.5, "shrink_target": "league", "minutes_basis": "season", "age_adjust": false}, '
-             '"valuation": {"method": "g"}%s}')
-    (tmp_path / "params.json").write_text(block % "")
+    monkeypatch.setattr(cli.moves, "run", bad)
     result = runner.invoke(cli.app, ["moves", "--season", "2027"])
-    assert result.exit_code == 1 and "沒有 moves 區塊" in result.output and "Traceback" not in result.output
-    (tmp_path / "params.json").write_text(block % ', "moves": {"report": "x"}')
-    result = runner.invoke(cli.app, ["moves", "--season", "2027"])
-    assert result.exit_code == 1 and "params.json is invalid" in result.output and "Traceback" not in result.output
-
-
-def test_load_variance_scale_requires_positive_finite_number(tmp_path):
-    path = tmp_path / "params.json"
-    for bad in ("0", "-1.5", "NaN", "Infinity"):
-        path.write_text('{"moves": {"variance_scale": %s}}' % bad)
-        with pytest.raises(ValueError, match="moves.variance_scale must be a positive number"):
-            cli.load_variance_scale(path)
-    path.write_text('{"moves": {"variance_scale": 3}}')
-    assert cli.load_variance_scale(path) == 3.0
-
-
-def test_rosters_dirty_is_false_when_git_is_missing(monkeypatch):
-    def no_git(*a, **kw):
-        raise FileNotFoundError("git")
-
-    monkeypatch.setattr(cli.subprocess, "run", no_git)
-    assert cli._rosters_dirty() is False
+    assert result.exit_code == 1 and "unknown player_id x" in result.output and "Traceback" not in result.output
+    assert list(tmp_path.iterdir()) == []
