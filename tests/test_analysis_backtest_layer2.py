@@ -4,8 +4,10 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import t
 
 from analysis import backtest as bt
+from analysis.projection import ProjectionParams
 from analysis.simulate import season_data
 from analysis.valuation import weekly_variance
 from tests.analysis_support import frame, game
@@ -16,6 +18,14 @@ def test_summarize():
     assert s["mean"] == pytest.approx(0.5)
     assert s["n"] == 2
     assert s["ci_low"] < 0.5 < s["ci_high"]
+
+
+def test_summarize_uses_student_t():
+    values = np.linspace(0.3, 0.7, 12)
+    s = bt.summarize(values)
+    half = t.ppf(0.975, 11) * values.std(ddof=1) / np.sqrt(12)
+    assert s["ci_high"] - s["mean"] == pytest.approx(half)
+    assert s["mean"] - s["ci_low"] == pytest.approx(half)
 
 
 def test_choose_method():
@@ -29,7 +39,7 @@ def test_choose_method():
 def _synthetic(n=200, days=14):
     rng = np.random.default_rng(1)
     strength = {f"p{i:03d}": rng.uniform(0.5, 3) for i in range(n)}
-    rows, weeks = [], []
+    rows = []
     for d in range(days):
         day = date(2025, 10, 20) + timedelta(days=d)
         for pid, s in strength.items():
@@ -70,3 +80,60 @@ def test_render_report_contains_sections():
         assert heading in text
     assert "每隊每週因位置限制坐板凳" in text
     assert "以 12 個順位為獨立樣本" in text
+
+
+def _league_inputs(seasons=(2023, 2024, 2025, 2026), n=160, days=10):
+    rng = np.random.default_rng(3)
+    strength = {f"p{i:03d}": rng.uniform(0.5, 3) for i in range(n)}
+    rows = []
+    for s in seasons:
+        start = date(s - 1, 10, 25)
+        for d in range(days):
+            day = start + timedelta(days=d)
+            for pid, st in strength.items():
+                rows.append(game(pid, day, s, position="GFC"[int(pid[1:]) % 3], week_num=d // 5 + 1,
+                                 pts=round(10 * st), reb=round(4 * st), ast=round(3 * st), stl=1, blk=1, tov=2,
+                                 tpm=1, tpa=3, fgm=round(4 * st), fga=9, ftm=2, fta=3, dd=int(st > 2.5)))
+    games = frame(rows)
+    pw = games.groupby(["season", "week_num", "player_id"]).sum(numeric_only=True).reset_index()
+    pw["games_played"] = 5
+    openers = {s: date(s - 1, 10, 25) for s in seasons}
+    weeks = {s: 2 for s in seasons}
+    return games, pd.DataFrame(columns=["player_id", "birth_date"]), openers, weeks, pw
+
+
+def _patch_loaders(monkeypatch, games, bios, openers, weeks, pw):
+    monkeypatch.setattr(bt.wh, "load_games", lambda conn: games)
+    monkeypatch.setattr(bt.wh, "load_bios", lambda conn: bios)
+    monkeypatch.setattr(bt.wh, "load_openers", lambda conn: openers)
+    monkeypatch.setattr(bt.wh, "load_week_counts", lambda conn: weeks)
+    monkeypatch.setattr(bt.wh, "load_player_weeks", lambda conn: pw)
+
+
+def test_run_backtest_writes_report_and_params(monkeypatch, tmp_path):
+    _patch_loaders(monkeypatch, *_league_inputs())
+    params_path = tmp_path / "projections" / "params.json"
+    params = bt.run_backtest(None, tmp_path / "docs" / "backtests", params_path, date(2026, 10, 3),
+                             seeds=1, targets=(2026,))
+    report = tmp_path / "docs" / "backtests" / "2026-10-03-backtest.md"
+    assert report.exists() and params_path.exists()
+    raw = params_path.read_text()
+    loaded = json.loads(raw)
+    assert loaded == params
+    assert raw == json.dumps(loaded, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    assert params["report"] == "docs/backtests/2026-10-03-backtest.md"
+    assert ProjectionParams(**params["projection"])
+    assert params["valuation"]["method"] in ("g", "z")
+
+
+def test_run_backtest_fails_fast_on_missing_week_counts(monkeypatch, tmp_path):
+    games, bios, openers, weeks, pw = _league_inputs()
+    _patch_loaders(monkeypatch, games, bios, openers, {}, pw)
+
+    def boom(*a, **k):
+        raise AssertionError("run_layer1 should not be reached")
+
+    monkeypatch.setattr(bt, "run_layer1", boom)
+    with pytest.raises(ValueError, match="week_counts"):
+        bt.run_backtest(None, tmp_path / "docs", tmp_path / "projections" / "params.json", date(2026, 10, 3),
+                        seeds=1, targets=(2026,))

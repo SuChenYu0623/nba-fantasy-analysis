@@ -247,8 +247,10 @@ def _dd_inputs(train: pd.DataFrame, weights: np.ndarray, minutes: pd.Series) -> 
     return pd.Series(made, index=minutes.index), pd.Series(n, index=minutes.index)
 
 
-def shrinkage_strengths(train: pd.DataFrame, weights: np.ndarray, shrink_target: str = "league") -> dict[str, float]:
-    """各類別的收縮強度（報告用；與 project 內部使用的估計相同）。"""
+def shrinkage_strengths(train: pd.DataFrame, weights: np.ndarray, shrink_target: str = "league",
+                        minutes_basis: str = "season") -> dict[str, float]:
+    """各類別的收縮強度（報告用）。shrink_target 決定收縮中心；minutes_basis 決定雙十估計所用的上場分鐘。
+    兩者與 project 的同名參數一致時，結果與 project 內部使用的估計相同（不含出場調整 adjustments）。"""
     index = pd.Index(sorted(train["player_id"].unique()), name="player_id")
     groups = primary_positions(train).reindex(index).fillna("").map(position_group).to_numpy()
     pools = _pools(train, weights, index)
@@ -256,7 +258,7 @@ def shrinkage_strengths(train: pd.DataFrame, weights: np.ndarray, shrink_target:
     for key, (made, n) in pools.items():
         center = shrink_targets(made, n, groups, shrink_target)
         k[key] = poisson_k(made, n, center) if key.startswith("r_") else binomial_k(made, n, center)
-    dd_made, dd_n = _dd_inputs(train, weights, base_minutes(train, "season").reindex(index).fillna(0.0))
+    dd_made, dd_n = _dd_inputs(train, weights, base_minutes(train, minutes_basis).reindex(index).fillna(0.0))
     k["dd"] = binomial_k(dd_made, dd_n, shrink_targets(dd_made, dd_n, groups, shrink_target))
     return k
 

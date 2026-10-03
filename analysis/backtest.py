@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.stats import t as student_t
 
 from analysis import data as wh
 from analysis.categories import CATEGORIES, PCT
@@ -86,7 +87,7 @@ def run_layer1(games, bios, openers, targets=BACKTEST_TARGETS):
 
 def summarize(values) -> dict:
     arr = np.asarray(values, dtype=float)
-    half = 1.96 * arr.std(ddof=1) / np.sqrt(len(arr)) if len(arr) > 1 else 0.0
+    half = student_t.ppf(0.975, len(arr) - 1) * arr.std(ddof=1) / np.sqrt(len(arr)) if len(arr) > 1 else 0.0
     return {"mean": float(arr.mean()), "ci_low": float(arr.mean() - half), "ci_high": float(arr.mean() + half), "n": int(len(arr))}
 
 
@@ -159,22 +160,27 @@ def render_report(*, grid, games_results, strengths, layer2, params, coverage) -
 
 def run_backtest(conn, report_dir: Path, params_path: Path, run_date: date, seeds: int = SEEDS,
                  targets=BACKTEST_TARGETS) -> dict:
+    report_path = report_dir / f"{run_date.isoformat()}-backtest.md"
+    report_rel = str(report_path.relative_to(params_path.parent.parent))
     games, bios = wh.load_games(conn), wh.load_bios(conn)
     openers, week_counts = wh.load_openers(conn), wh.load_week_counts(conn)
     player_weeks = wh.load_player_weeks(conn)
+    for name, source in (("openers", openers), ("week_counts", week_counts)):
+        missing = [t for t in targets if t not in source]
+        if missing:
+            raise ValueError(f"回測目標季 {missing} 不在 {name} 中")
     grid, games_results, best = run_layer1(games, bios, openers, targets)
     layer2, strengths = {}, {}
     for t in targets:
         train = training_window(games, t, openers[t])
-        strengths[t] = shrinkage_strengths(train, time_weights(train["game_date"], openers[t], best.decay), best.shrink_target)
+        strengths[t] = shrinkage_strengths(train, time_weights(train["game_date"], openers[t], best.decay), best.shrink_target, best.minutes_basis)
         proj = project(games, bios, openers[t], t, best)
         window = player_weeks[(player_weeks["season"] >= t - TRAIN_SEASONS) & (player_weeks["season"] < t)]
         layer2[t] = compare_methods(proj, week_counts[t], weekly_variance(window), season_data(games[games["season"] == t]), seeds)
-    report_path = report_dir / f"{run_date.isoformat()}-backtest.md"
     params = {
         "generated": run_date.isoformat(),
         "projection": asdict(best),
-        "report": str(report_path.relative_to(params_path.parent.parent)),
+        "report": report_rel,
         "valuation": {"method": choose_method(layer2)},
     }
     report_dir.mkdir(parents=True, exist_ok=True)
