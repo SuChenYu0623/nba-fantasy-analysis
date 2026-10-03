@@ -19,7 +19,7 @@
 - 不執行 `nba`／`nba-analysis` 指令、不碰開發用資料庫；dev DB 的 `venv/bin/nba db up`（套用 0006）由使用者在 merge 後自行執行。
 - `analysis` 不 import `ingest`；`ingest` 可以 import `analysis`。
 - 資料表與欄位（teams spec §3.1，最終定案）：
-  - `league.roster`：`team` text NOT NULL、`player_id` text PRIMARY KEY、`name` text NOT NULL、`yahoo_positions` text NOT NULL、`slot` text NOT NULL（CHECK 為 `PG`、`SG`、`G`、`SF`、`PF`、`F`、`C`、`Util`、`BN`、`IL` 之一）、`is_mine` boolean NOT NULL、`seq` int NOT NULL（名單檔順序，從 1 起；API 的「首次出現順序」「名單檔順序」靠它）、`updated_at` timestamptz NOT NULL DEFAULT now()。
+  - `league.roster`：`team` text NOT NULL、`player_id` text PRIMARY KEY、`name` text NOT NULL、`yahoo_positions` text NOT NULL、`slot` text NOT NULL（CHECK 為 `PG`、`SG`、`G`、`SF`、`PF`、`F`、`C`、`Util`、`BN`、`IL` 之一）、`is_mine` boolean NOT NULL、`roster_order` int NOT NULL（名單檔的列序，從 1 起；每次整表覆寫重新編號；API 依它排序）、`updated_at` timestamptz NOT NULL DEFAULT now()。
   - `projection.moves_run.team` text NOT NULL：這組建議的視角隊伍；既有資料以 `my_team` 回填；`my_team` 維持原意（使用者的隊伍）。
   - `projection.player_value`、`projection.inseason_value` 加 `per_game_total` double precision、`per_game_rank` int，可為 NULL（舊資料）；`value` 與季中快照寫入時一律填值。
 - 每次 `moves.run`：`league.roster` 以 `DELETE` 整表刪除後重寫；12 組 `moves_run`（含子表）與名單在**同一個 transaction**，共用相同 `run_at`。自由球員、k、資料來源、`rosters_dirty`、找不到預測的球員對 12 隊相同，每組照存。
@@ -35,7 +35,7 @@
 
 ## Review Focus
 
-1. 名單有球員被移除、換隊或換 slot 後重跑：`league.roster` 不得殘留舊列，`is_mine`、`seq` 依新檔（Task 4 `test_write_roster_replaces_whole_table`、Task 5 `test_run_rewrites_league_roster`）。
+1. 名單有球員被移除、換隊或換 slot 後重跑：`league.roster` 不得殘留舊列，`is_mine`、`roster_order` 依新檔（Task 4 `test_write_roster_replaces_whole_table`、Task 5 `test_run_rewrites_league_roster`）。
 2. 寫到第 k 隊時失敗：`league.roster` 與任何一組 `moves_run` 都不得部分寫入，舊名單與舊結果保留（Task 5 `test_failed_run_keeps_previous_roster_and_runs`）。
 3. 某隊非 IL 球員為 0（全在 IL）：仍要有該隊的一組建議（共 12 組），不得 `KeyError` 或少一組（Task 4 `test_active_keeps_team_with_only_il_players`、Task 5 `test_run_covers_team_with_only_il_players`）。
 4. migration 前的舊估值列 `per_game_*` 為 NULL：`read_values`／`read_latest_snapshot` 照常可讀，moves 取金額不受影響（Task 2 `test_read_values_accepts_rows_without_per_game`）。
@@ -126,7 +126,7 @@ def test_league_roster_and_teams_perspective_columns(conn):
     ).fetchall()
     assert roster == [("team", "text", "NO"), ("player_id", "text", "NO"), ("name", "text", "NO"),
                       ("yahoo_positions", "text", "NO"), ("slot", "text", "NO"), ("is_mine", "boolean", "NO"),
-                      ("seq", "integer", "NO"), ("updated_at", "timestamp with time zone", "NO")]
+                      ("roster_order", "integer", "NO"), ("updated_at", "timestamp with time zone", "NO")]
     added = conn.execute(
         "SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns "
         "WHERE table_schema = 'projection' AND table_name IN ('moves_run', 'player_value', 'inseason_value') "
@@ -142,7 +142,7 @@ def test_league_roster_and_teams_perspective_columns(conn):
 def test_league_roster_rejects_unknown_slot(conn):
     truncate_projection(conn)
     with pytest.raises(psycopg.errors.CheckViolation):
-        conn.execute("INSERT INTO league.roster (team, player_id, name, yahoo_positions, slot, is_mine, seq) "
+        conn.execute("INSERT INTO league.roster (team, player_id, name, yahoo_positions, slot, is_mine, roster_order) "
                      "VALUES ('A', '1', 'x', 'PG', 'Bench', false, 1)")
 
 
@@ -219,7 +219,7 @@ def upgrade() -> None:
             yahoo_positions text NOT NULL,
             slot text NOT NULL CHECK (slot IN ('PG', 'SG', 'G', 'SF', 'PF', 'F', 'C', 'Util', 'BN', 'IL')),
             is_mine boolean NOT NULL,
-            seq int NOT NULL,
+            roster_order int NOT NULL,
             updated_at timestamptz NOT NULL DEFAULT now()
         )
         """
@@ -729,7 +729,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - Consumes: Task 1 的 `league.roster` 表；既有 `League(my_team: str, rosters: DataFrame[ROSTER_COLUMNS])`。
 - Produces:
   - `League.active() -> dict[str, list[str]]`：12 隊都在（名單檔首次出現順序），全隊在 IL 的隊為 `[]`。
-  - `write_roster(conn, league: League) -> None`：在一個 transaction（巢狀時為 savepoint）內 `DELETE FROM league.roster` 後依名單檔順序寫入，`is_mine` ＝ `team == league.my_team`，`seq` 從 1 起，`updated_at` 用 `DEFAULT now()`。
+  - `write_roster(conn, league: League) -> None`：在一個 transaction（巢狀時為 savepoint）內 `DELETE FROM league.roster` 後依名單檔順序寫入，`is_mine` ＝ `team == league.my_team`，`roster_order` 從 1 起，`updated_at` 用 `DEFAULT now()`。
 
 - [ ] **Step 1: 寫失敗的測試**
 
@@ -758,7 +758,7 @@ def test_write_roster_replaces_whole_table(conn, tmp_path):
     write_roster(conn, load_league(*write(tmp_path, rows()), KNOWN))
     body = rows().replace("T0,02,Player 02,SF,IL\n", "").replace("T1,11,Player 11,C,BN", "T1,11,Player 11,C,IL")
     write_roster(conn, load_league(*write(tmp_path, body, my_team="T1"), KNOWN))
-    db = conn.execute("SELECT team, player_id, name, yahoo_positions, slot, is_mine, seq FROM league.roster ORDER BY seq").fetchall()
+    db = conn.execute("SELECT team, player_id, name, yahoo_positions, slot, is_mine, roster_order FROM league.roster ORDER BY roster_order").fetchall()
     assert len(db) == 35 and "02" not in {r[1] for r in db}
     assert db[:4] == [("T0", "00", "Player 00", "PG", "PG", False, 1), ("T0", "01", "Player 01", "C", "BN", False, 2),
                       ("T1", "10", "Player 10", "PG", "PG", True, 3), ("T1", "11", "Player 11", "C", "IL", True, 4)]
@@ -791,12 +791,12 @@ class League:
 
 ```python
 def write_roster(conn, league: League) -> None:
-    """整表覆寫 league.roster 成名單檔現況（teams spec §3.1）；seq 為名單檔順序（從 1 起），updated_at 為 transaction 時間。"""
+    """整表覆寫 league.roster 成名單檔現況（teams spec §3.1）；roster_order 為名單檔順序（從 1 起），updated_at 為 transaction 時間。"""
     with conn.transaction():
         conn.execute("DELETE FROM league.roster")
         with conn.cursor() as cur:
             cur.executemany(
-                "INSERT INTO league.roster (team, player_id, name, yahoo_positions, slot, is_mine, seq) "
+                "INSERT INTO league.roster (team, player_id, name, yahoo_positions, slot, is_mine, roster_order) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s)",
                 [(r.team, r.player_id, r.name, r.yahoo_positions, r.slot, r.team == league.my_team, i)
                  for i, r in enumerate(league.rosters.itertuples(index=False), start=1)],
@@ -808,7 +808,7 @@ def write_roster(conn, league: League) -> None:
 `docs/superpowers/specs/2026-10-03-waiver-trade-design.md` §7 的 `league.py` 那一行改為：
 
 ```
-├── league.py            # 新：讀取與驗證名單，整表覆寫到 league.roster（write_roster）
+├── league.py            # 新：讀取與驗證名單，整表覆寫到 league.roster（write_roster；roster_order 為名單檔列序）
 ```
 
 `docs/superpowers/specs/2026-10-03-preseason-valuation-design.md` §6.1 的邊界那一行改為：
@@ -914,7 +914,7 @@ def test_run_rewrites_league_roster(env):
     df.loc[df["player_id"] == "p00", "slot"] = "BN"
     df.to_csv(rosters, index=False)
     moves.run(conn, 2027, params, rosters, league)
-    rows = conn.execute("SELECT team, player_id, slot, is_mine, seq, updated_at FROM league.roster ORDER BY seq").fetchall()
+    rows = conn.execute("SELECT team, player_id, slot, is_mine, roster_order, updated_at FROM league.roster ORDER BY roster_order").fetchall()
     assert [(r[0], r[1], r[4]) for r in rows] == [(t, p, i) for i, (t, p) in enumerate(zip(TEAMS, ROSTERED), start=1)]
     assert rows[0][2] == "BN" and [r[3] for r in rows] == [True] + [False] * 11
     latest = conn.execute("SELECT max(run_at) FROM projection.moves_run").fetchone()[0]
@@ -1131,7 +1131,7 @@ def _update_moves(conn: psycopg.Connection, stats: RunStats, today: date) -> boo
 名單說明段落改為：
 
 ```
-聯盟名單寫在 `league/rosters.csv`（`team`、`player_id`、`name`、`yahoo_positions`、`slot`），我隊隊名寫在 `league/league.json`。名單有異動時直接修改並 commit；`slot` 為 `IL` 的球員不計入戰力。每次執行 `moves` 都會把名單現況整表覆寫到 `league.roster`（API 讀這張表）。評估標準是該隊每週對 11 隊的預期勝類數（設計：`docs/superpowers/specs/2026-10-03-waiver-trade-design.md`）。
+聯盟名單寫在 `league/rosters.csv`（`team`、`player_id`、`name`、`yahoo_positions`、`slot`），我隊隊名寫在 `league/league.json`。名單有異動時直接修改並 commit；`slot` 為 `IL` 的球員不計入戰力。每次執行 `moves` 都會把名單現況整表覆寫到 `league.roster`（`roster_order` 為名單檔的列序，從 1 起；API 讀這張表並依它排序）。評估標準是該隊每週對 11 隊的預期勝類數（設計：`docs/superpowers/specs/2026-10-03-waiver-trade-design.md`）。
 ```
 
 `docs/superpowers/specs/2026-10-03-waiver-trade-design.md`：
@@ -1145,7 +1145,7 @@ def _update_moves(conn: psycopg.Connection, stats: RunStats, today: date) -> boo
 - §5.3 最後一段改為：
 
 ```
-指令：`nba-analysis moves --season 2027`。報告只寫我隊。資料庫方面，12 隊各新增一組到 `projection.moves_*`（`team` 為視角隊伍，12 組在同一個 transaction 寫入、共用 `run_at`），並把 `rosters.csv` 現況整表覆寫到 `league.roster`（2026-10-03 追加，設計見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-inseason-moves-web-design.md` §3.1 與 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-teams-perspective-design.md` §3）。
+指令：`nba-analysis moves --season 2027`。報告只寫我隊。資料庫方面，12 隊各新增一組到 `projection.moves_*`（`team` 為視角隊伍，12 組在同一個 transaction 寫入、共用 `run_at`），並把 `rosters.csv` 現況整表覆寫到 `league.roster`（`roster_order` 為名單檔列序；2026-10-03 追加，設計見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-inseason-moves-web-design.md` §3.1 與 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-teams-perspective-design.md` §3）。
 ```
 
 - §7 的 `moves.py` 那一行改為：
