@@ -61,7 +61,7 @@ def test_run_layer1_returns_ranked_grid_and_best():
     grid, games_results, best = bt.run_layer1(league(), NO_BIOS, OPENERS, targets=(2025, 2026))
     assert len(grid) == 64
     assert grid["score"].is_monotonic_increasing
-    assert list(games_results["games_k"]) == [20.0, 41.0, 82.0]
+    assert list(games_results["games_k"]) == [5.0, 10.0, 20.0, 41.0, 82.0]
     top = grid.iloc[0]
     assert (best.decay, best.shrink_target, best.minutes_basis, best.age_adjust) == (
         top["decay"], top["shrink_target"], top["minutes_basis"], top["age_adjust"])

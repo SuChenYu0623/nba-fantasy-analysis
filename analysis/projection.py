@@ -20,7 +20,7 @@ K_MAX = 1e6
 DECAYS = (0.3, 0.5, 0.7, 1.0)
 SHRINK_TARGETS = ("position", "league")
 MINUTES_BASES = ("season", "last20", "last40", "blend20")
-GAMES_KS = (20.0, 41.0, 82.0)
+GAMES_KS = (5.0, 10.0, 20.0, 41.0, 82.0)
 AGE_BINS = ((None, 22, "<=22"), (23, 24, "23-24"), (25, 27, "25-27"), (28, 30, "28-30"), (31, 33, "31-33"), (34, None, ">=34"))
 POSITION_GROUPS = {"PG": "G", "SG": "G", "G": "G", "SF": "F", "PF": "F", "F": "F", "C": "C"}
 
