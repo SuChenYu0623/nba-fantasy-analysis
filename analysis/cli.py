@@ -10,6 +10,7 @@ from analysis import inseason, moves
 from analysis.adjustments import AdjustmentError, load_adjustments
 from analysis.backtest import SEEDS, run_backtest
 from analysis.backtest_inseason import run_backtest_inseason
+from analysis.backtest_moves import run_backtest_moves
 from analysis.db import connect
 from analysis.inseason import today_et
 from analysis.inseason_adjustments import InseasonAdjustmentError
@@ -71,6 +72,19 @@ def backtest_inseason_cmd() -> None:
     if not passed:
         _fail(f"季中更新未同時優於「只用季前」與「只用本季」，params.json 未更新；見 {report}")
     typer.echo(f"params.json 已更新 inseason 區塊；報告 → {report}")
+
+
+@app.command("backtest-moves")
+def backtest_moves_cmd() -> None:
+    """勝率模型校準：隨機聯盟 × 歷史逐週資料，報告寫到 docs/backtests/。"""
+    if not PARAMS_PATH.exists():
+        _fail(f"{PARAMS_PATH} 不存在，請先執行 nba-analysis backtest")
+    with connect() as conn:
+        summary, passed, report = run_backtest_moves(conn, BACKTEST_DIR, PARAMS_PATH, date.today())
+    typer.echo(json.dumps(summary, indent=2, ensure_ascii=False))
+    if not passed:
+        _fail(f"勝率校準明顯偏差；見 {report}")
+    typer.echo(f"勝率校準通過；報告 → {report}")
 
 
 @app.command("review-list")
