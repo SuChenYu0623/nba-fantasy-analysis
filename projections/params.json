@@ -1,5 +1,12 @@
 {
   "generated": "2026-10-03",
+  "inseason": {
+    "games_g0": 20.0,
+    "lambda": 0.25,
+    "minutes_half_life": 5.0,
+    "minutes_m0": 2.0,
+    "report": "docs/backtests/2026-10-03-inseason-backtest.md"
+  },
   "projection": {
     "age_adjust": true,
     "decay": 0.7,
