@@ -3,7 +3,7 @@
   "projection": {
     "age_adjust": false,
     "decay": 0.5,
-    "games_k": 20.0,
+    "games_k": 5.0,
     "minutes_basis": "blend20",
     "shrink_target": "position"
   },
