@@ -7,6 +7,10 @@
     "minutes_m0": 2.0,
     "report": "docs/backtests/2026-10-03-inseason-backtest.md"
   },
+  "moves": {
+    "report": "docs/backtests/2026-10-03-moves-calibration.md",
+    "variance_scale": 3.0
+  },
   "projection": {
     "age_adjust": true,
     "decay": 0.7,
