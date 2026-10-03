@@ -152,3 +152,52 @@ def test_shrinkage_strengths_cover_all_stats():
     train = pj.training_window(_league(), 2026, OPEN)
     k = pj.shrinkage_strengths(train, pj.time_weights(train["game_date"], OPEN, 1.0))
     assert set(k) == {f"r_{s}" for s in pj.RATE_STATS} | {f"p_{p}" for p in pj.PCT_STATS} | {"dd"}
+
+
+def test_effective_sample_size():
+    df = frame([game("a", date(2025, 1, 1), 2025, minutes=30, pts=10), game("a", date(2025, 1, 2), 2025, minutes=30, pts=20)])
+    made, n = pj._effective(df, np.array([1.0, 0.5]), "pts", "minutes", pd.Index(["a", "ghost"]))
+    assert n["a"] == pytest.approx(54.0)
+    assert made["a"] / n["a"] == pytest.approx((10 + 0.5 * 20) / 45)  # 加權效率不變
+    assert (made["ghost"], n["ghost"]) == (0.0, 0.0)
+
+
+def test_effective_sample_is_scale_invariant():
+    df = frame([game("a", date(2025, 1, i), 2025, minutes=20 + i, pts=i) for i in range(1, 6)])
+    w = np.array([1.0, 0.8, 0.6, 0.4, 0.2])
+    index = pd.Index(["a"])
+    m1, n1 = pj._effective(df, w, "pts", "minutes", index)
+    m2, n2 = pj._effective(df, 0.37 * w, "pts", "minutes", index)
+    np.testing.assert_allclose(m1, m2)
+    np.testing.assert_allclose(n1, n2)
+
+
+def test_project_is_invariant_to_weight_scale(monkeypatch):
+    params = pj.ProjectionParams(0.5, "position", "season", False)
+    bios = pd.DataFrame(columns=["player_id", "birth_date"])
+    base = pj.project(_league(), bios, OPEN, 2026, params)
+    original = pj.time_weights
+    monkeypatch.setattr(pj, "time_weights", lambda dates, as_of, decay: 0.37 * original(dates, as_of, decay))
+    scaled = pj.project(_league(), bios, OPEN, 2026, params)
+    pd.testing.assert_frame_equal(base, scaled, rtol=1e-9)
+
+
+def test_centered_k_uses_within_group_spread():
+    made, exposure = [80, 120, 480, 520], [1000] * 4
+    center = [0.1, 0.1, 0.5, 0.5]
+    # v = 0.02^2 = 0.0004，抽樣項 = 1.2 / 4000 = 0.0003，τ² = 0.0001，m̄ = 0.3
+    assert pj.poisson_k(made, exposure, center) == pytest.approx(0.3 / 0.0001)
+    assert pj.poisson_k(made, exposure, center) > pj.poisson_k(made, exposure)
+    # binomial：抽樣項 = (2 * 0.09 + 2 * 0.25) / 4000 = 0.00017，τ² = 0.00023
+    assert pj.binomial_k(made, exposure, center) == pytest.approx(0.3 * 0.7 / (0.0004 - 0.00017) - 1)
+
+
+def test_age_adjust_moves_rate_by_curve_delta():
+    rows = games_for("young", 2024, 20, date(2024, 1, 1), minutes=30, pts=10) + games_for("young", 2025, 20, date(2025, 1, 1), minutes=30, pts=13)
+    rows += games_for("other", 2024, 20, date(2024, 1, 1), minutes=30, pts=8) + games_for("other", 2025, 20, date(2025, 1, 1), minutes=30, pts=8)
+    df = frame(rows)
+    bios = pd.DataFrame({"player_id": ["young"], "birth_date": [date(2003, 1, 1)]})  # 2025-02-01 時 22 歲 → "<=22"
+    off = pj.project(df, bios, OPEN, 2026, PARAMS).set_index("player_id")
+    on = pj.project(df, bios, OPEN, 2026, pj.ProjectionParams(1.0, "league", "season", True)).set_index("player_id")
+    assert on.loc["young", "pts"] - off.loc["young", "pts"] == pytest.approx(3 / 30 * 30)
+    assert on.loc["other", "pts"] == pytest.approx(off.loc["other", "pts"])

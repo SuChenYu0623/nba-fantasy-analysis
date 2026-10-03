@@ -67,36 +67,42 @@ def primary_positions(games: pd.DataFrame) -> pd.Series:
     return counts.drop_duplicates("player_id").set_index("player_id")["position"]
 
 
-def _observed(made, exposure) -> tuple[np.ndarray, np.ndarray]:
+def _observed(made, exposure, center) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
     made, exposure = np.asarray(made, dtype=float), np.asarray(exposure, dtype=float)
     mask = exposure > 0
-    return made[mask], exposure[mask]
+    return made[mask], exposure[mask], None if center is None else np.asarray(center, dtype=float)[mask]
 
 
-def poisson_k(made, exposure) -> float:
-    """Gamma-Poisson empirical Bayes 收縮強度（method of moments），單位同 exposure。"""
-    s, n = _observed(made, exposure)
+def _moments(s: np.ndarray, n: np.ndarray, center: np.ndarray | None) -> tuple[float, float, np.ndarray]:
+    """回傳 (m̄, v, c)：m̄ 為曝光量加權的中心平均，v 為以 c 為中心的加權變異。center=None 時中心為全體平均。"""
+    c = np.full(len(n), s.sum() / n.sum()) if center is None else center
+    return float((n * c).sum() / n.sum()), float((n * (s / n - c) ** 2).sum() / n.sum()), c
+
+
+def poisson_k(made, exposure, center=None) -> float:
+    """Gamma-Poisson empirical Bayes 收縮強度（method of moments），單位同 exposure。center 為每位球員的收縮目標（預設全體平均）。"""
+    s, n, center = _observed(made, exposure, center)
     if len(n) < 2:
         return K_MAX
-    m = s.sum() / n.sum()
-    v = (n * (s / n - m) ** 2).sum() / n.sum()
-    tau2 = v - len(n) * m / n.sum()
+    m, v, c = _moments(s, n, center)
+    tau2 = v - c.sum() / n.sum()
     return K_MAX if tau2 <= 0 else min(m / tau2, K_MAX)
 
 
-def binomial_k(made, attempts) -> float:
-    """Beta-binomial empirical Bayes 收縮強度（method of moments），單位同 attempts。"""
-    s, n = _observed(made, attempts)
+def binomial_k(made, attempts, center=None) -> float:
+    """Beta-binomial empirical Bayes 收縮強度（method of moments），單位同 attempts。center 為每位球員的收縮目標（預設全體平均）。"""
+    s, n, center = _observed(made, attempts, center)
     if len(n) < 2:
         return K_MAX
-    m = s.sum() / n.sum()
-    v = (n * (s / n - m) ** 2).sum() / n.sum()
-    tau2 = v - len(n) * m * (1 - m) / n.sum()
+    m, v, c = _moments(s, n, center)
+    tau2 = v - (c * (1 - c)).sum() / n.sum()
     return K_MAX if tau2 <= 0 else min(max(m * (1 - m) / tau2 - 1, 0.0), K_MAX)
 
 
 def shrink(made, exposure, k: float, target) -> np.ndarray:
-    return (np.asarray(made, dtype=float) + k * np.asarray(target, dtype=float)) / (np.asarray(exposure, dtype=float) + k)
+    made, exposure, target = (np.asarray(x, dtype=float) for x in (made, exposure, target))
+    denom = exposure + k
+    return np.divide(made + k * target, denom, out=target.copy(), where=denom > 0)
 
 
 def shrink_targets(made, exposure, groups, mode: str) -> np.ndarray:
@@ -209,30 +215,49 @@ def projected_games(train: pd.DataFrame, target_season: int, decay: float, k: fl
     return rate * SEASON_GAMES, float(mu)
 
 
-def _weighted_totals(train: pd.DataFrame, weights: np.ndarray, index: pd.Index) -> pd.DataFrame:
-    cols = list(RATE_STATS) + ["fgm", "ftm", "tpm", "minutes"]
-    weighted = train[cols].mul(weights, axis=0)
-    weighted["player_id"] = train["player_id"].to_numpy()
-    return weighted.groupby("player_id").sum().reindex(index, fill_value=0.0)
+def _effective_arrays(codes: np.ndarray, size: int, made: np.ndarray, exposure: np.ndarray, weights: np.ndarray):
+    """時間加權有效樣本：x = Σw·made / Σw·e，n_eff = (Σw·e)² / Σ(w²·e)，回傳 (x·n_eff, n_eff)。權重同乘常數時結果不變。"""
+    sw_made = np.bincount(codes, weights=weights * made, minlength=size)
+    sw_e = np.bincount(codes, weights=weights * exposure, minlength=size)
+    sw2_e = np.bincount(codes, weights=weights**2 * exposure, minlength=size)
+    n_eff = np.divide(sw_e**2, sw2_e, out=np.zeros(size), where=sw2_e > 0)
+    rate = np.divide(sw_made, sw_e, out=np.zeros(size), where=sw_e > 0)
+    return rate * n_eff, n_eff
 
 
-def _dd_inputs(train: pd.DataFrame, weights: np.ndarray, minutes: pd.Series) -> pd.DataFrame:
+def _effective(train: pd.DataFrame, weights: np.ndarray, made_col: str, exposure_col: str, index: pd.Index) -> tuple[pd.Series, pd.Series]:
+    codes = index.get_indexer(train["player_id"])
+    made, n = _effective_arrays(codes, len(index), train[made_col].to_numpy(dtype=float), train[exposure_col].to_numpy(dtype=float), np.asarray(weights, dtype=float))
+    return pd.Series(made, index=index), pd.Series(n, index=index)
+
+
+def _pools(train: pd.DataFrame, weights: np.ndarray, index: pd.Index) -> dict[str, tuple[pd.Series, pd.Series]]:
+    pools = {f"r_{c}": _effective(train, weights, c, "minutes", index) for c in RATE_STATS}
+    pools |= {f"p_{p}": _effective(train, weights, mk, att, index) for p, (mk, att) in PCT_STATS.items()}
+    return pools
+
+
+def _dd_inputs(train: pd.DataFrame, weights: np.ndarray, minutes: pd.Series) -> tuple[pd.Series, pd.Series]:
     t = train.assign(w=weights)
     t = t[t["minutes"] > 0]
     factor = t["player_id"].map(minutes).fillna(0.0) / t["minutes"]
     hits = sum((t[c] * factor >= 10).astype(int) for c in DD_CATS) >= 2
-    df = pd.DataFrame({"player_id": t["player_id"], "made": hits.astype(float) * t["w"], "n": t["w"]})
-    return df.groupby("player_id")[["made", "n"]].sum().reindex(minutes.index, fill_value=0.0)
+    codes = minutes.index.get_indexer(t["player_id"])
+    made, n = _effective_arrays(codes, len(minutes), hits.to_numpy(dtype=float), np.ones(len(t)), t["w"].to_numpy(dtype=float))
+    return pd.Series(made, index=minutes.index), pd.Series(n, index=minutes.index)
 
 
-def shrinkage_strengths(train: pd.DataFrame, weights: np.ndarray) -> dict[str, float]:
+def shrinkage_strengths(train: pd.DataFrame, weights: np.ndarray, shrink_target: str = "league") -> dict[str, float]:
     """各類別的收縮強度（報告用；與 project 內部使用的估計相同）。"""
     index = pd.Index(sorted(train["player_id"].unique()), name="player_id")
-    totals = _weighted_totals(train, weights, index)
-    k = {f"r_{c}": poisson_k(totals[c], totals["minutes"]) for c in RATE_STATS}
-    k |= {f"p_{p}": binomial_k(totals[mk], totals[att]) for p, (mk, att) in PCT_STATS.items()}
-    dd = _dd_inputs(train, weights, base_minutes(train, "season").reindex(index).fillna(0.0))
-    k["dd"] = binomial_k(dd["made"], dd["n"])
+    groups = primary_positions(train).reindex(index).fillna("").map(position_group).to_numpy()
+    pools = _pools(train, weights, index)
+    k = {}
+    for key, (made, n) in pools.items():
+        center = shrink_targets(made, n, groups, shrink_target)
+        k[key] = poisson_k(made, n, center) if key.startswith("r_") else binomial_k(made, n, center)
+    dd_made, dd_n = _dd_inputs(train, weights, base_minutes(train, "season").reindex(index).fillna(0.0))
+    k["dd"] = binomial_k(dd_made, dd_n, shrink_targets(dd_made, dd_n, groups, shrink_target))
     return k
 
 
@@ -246,14 +271,11 @@ def project(games: pd.DataFrame, bios: pd.DataFrame, as_of: date, target_season:
     positions = primary_positions(train).reindex(index).fillna("")
     groups = positions.map(position_group).to_numpy()
 
-    totals = _weighted_totals(train, weights, index)
     rates = pd.DataFrame(index=index)
-    for c in RATE_STATS:
-        k = poisson_k(totals[c], totals["minutes"])
-        rates[f"r_{c}"] = shrink(totals[c], totals["minutes"], k, shrink_targets(totals[c], totals["minutes"], groups, params.shrink_target))
-    for p, (mk, att) in PCT_STATS.items():
-        k = binomial_k(totals[mk], totals[att])
-        rates[f"p_{p}"] = shrink(totals[mk], totals[att], k, shrink_targets(totals[mk], totals[att], groups, params.shrink_target))
+    for key, (made, n) in _pools(train, weights, index).items():
+        target = shrink_targets(made, n, groups, params.shrink_target)
+        k = poisson_k(made, n, target) if key.startswith("r_") else binomial_k(made, n, target)
+        rates[key] = shrink(made, n, k, target)
     if params.age_adjust:
         rates = _apply_age(rates, age_curve(train, bios), bios, target_season)
 
@@ -267,9 +289,10 @@ def project(games: pd.DataFrame, bios: pd.DataFrame, as_of: date, target_season:
             games_out[row.player_id] = float(row.games)
         adjusted[row.player_id] = True
 
-    dd = _dd_inputs(train, weights, minutes)
-    dd_k = binomial_k(dd["made"], dd["n"])
-    dd_rate = pd.Series(shrink(dd["made"], dd["n"], dd_k, shrink_targets(dd["made"], dd["n"], groups, params.shrink_target)), index=index)
+    dd_made, dd_n = _dd_inputs(train, weights, minutes)
+    dd_target = shrink_targets(dd_made, dd_n, groups, params.shrink_target)
+    dd_k = binomial_k(dd_made, dd_n, dd_target)
+    dd_rate = pd.Series(shrink(dd_made, dd_n, dd_k, dd_target), index=index)
 
     out = pd.DataFrame(index=index)
     out["position"] = positions
