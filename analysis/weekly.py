@@ -1,18 +1,23 @@
 """每週對戰與先發安排（子專案 D，spec docs/superpowers/specs/2026-10-04-weekly-matchup-design.md §4）。
 以本週對單一對手的預期勝類數 E 為目標：已發生日用實際數據，未發生日用每場預測；12 隊各以自己為我方算一次。"""
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
+from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
 
+from analysis import data as wh
 from analysis.backtest_moves import outcomes
-from analysis.calendar import LeagueWeek
+from analysis.calendar import LeagueWeek, load_matchups, load_weeks, opponents, target_week
 from analysis.categories import CATEGORIES, NEGATIVE, PCT, STAT_COLUMNS
-from analysis.league import League
-from analysis.lineup import BENCH, by_value, eligible, trim
+from analysis.inseason_adjustments import active_adjustments, load_inseason_adjustments
+from analysis.league import League, load_league, write_roster
+from analysis.lineup import BENCH, SLOTS, by_value, eligible, trim
 from analysis.matchup import win_probs
+from analysis.moves import NoProjectionError, load_moves_params, load_projection, rosters_dirty
+from analysis.projection import TRAIN_SEASONS
 from analysis.valuation import MIN_WEEKS, weekly_variance
 
 _IDX = {c: i for i, c in enumerate(STAT_COLUMNS)}
@@ -20,6 +25,8 @@ _ZERO = np.zeros(len(STAT_COLUMNS))
 STREAM_SHORTLIST = 30
 STREAM_TOP = 10
 STREAM_COLUMNS = ["add", "drop", "add_games", "delta", "gain_cat", "loss_cat"]
+WEEKLY_ADDS = 5
+SUMMARY_STREAMS = 5
 
 
 @dataclass(frozen=True)
@@ -320,3 +327,104 @@ def write_matchup(conn, m: Matchup) -> int:
                  for t in m.teams for i, r in enumerate(t.streams.itertuples(index=False), start=1)],
             )
     return run_id
+
+
+def label(p: float) -> str | None:
+    """類別取捨（spec §4.5），只供顯示。"""
+    if p >= 0.9:
+        return "穩贏"
+    if p <= 0.1:
+        return "必輸"
+    if 0.3 <= p <= 0.7:
+        return "關鍵"
+    return None
+
+
+def _fmt(cat: str, value: float | None) -> str:
+    if value is None:
+        return "—"
+    return f"{value:.3f}" if cat in PCT else f"{value:.1f}"
+
+
+def render_summary(m: Matchup, names: pd.Series) -> str:
+    """終端機摘要（spec §5.2）：我隊的對手、E、11 類勝率與標籤、明天先發、streaming 前 SUMMARY_STREAMS 名。"""
+    t, w = m.team(m.my_team), m.week
+
+    def name(pid: str) -> str:
+        return str(names.get(pid, pid))
+
+    lines = [f"第 {w.week} 週（{w.start} – {w.end}）{'季後賽' if w.playoff else ''}",
+             f"資料來源：{m.source}；k = {m.variance_scale}；as_of {m.as_of}"]
+    if m.rosters_dirty:
+        lines.append("⚠️ league/rosters.csv 有未 commit 的修改")
+    if t.opponent is None:
+        lines.append(f"{t.team}：季後賽對手未定（只依價值排先發）")
+    else:
+        lines += [f"{t.team} vs {t.opponent}：預期勝類數 {t.expected_wins:.2f} : {len(CATEGORIES) - t.expected_wins:.2f}",
+                  "", "類別      目前      預估   勝率  標籤"]
+        lines += [f"{c:<7} {_fmt(c, a):>8} {_fmt(c, p):>8} {prob:6.2f}  {label(prob) or ''}".rstrip()
+                  for c, a, p, prob in zip(CATEGORIES, display(t.actual), display(t.projected), t.win_probs)]
+    tomorrow = next((d for d in w.days if d > m.as_of), None)
+    if tomorrow is not None:
+        slots = t.lineup[tomorrow]
+        starters = sorted(((s, p) for p, s in slots.items() if s != BENCH), key=lambda sp: SLOTS.index(sp[0]))
+        lines += ["", f"{tomorrow} 先發：" + ("、".join(f"{s} {name(p)}" for s, p in starters) or "（無）"),
+                  f"{tomorrow} 板凳：" + ("、".join(name(p) for p, s in slots.items() if s == BENCH) or "（無）")]
+    if t.opponent is not None:
+        lines += ["", f"Streaming（每週簽約上限 {WEEKLY_ADDS} 次）："]
+        lines += [f"  {i}. 簽 {name(r.add)}（剩 {r.add_games} 場）丟 {name(r.drop)}：ΔE {r.delta:+.3f}，"
+                  f"改善 {r.gain_cat or '—'}，變差 {r.loss_cat or '—'}"
+                  for i, r in enumerate(t.streams.head(SUMMARY_STREAMS).itertuples(index=False), start=1)] or ["  （沒有建議）"]
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class RunResult:
+    written: bool
+    message: str
+    matchup: Matchup | None = None
+
+
+def run(conn, season: int, as_of: date, params_path: Path, rosters_path: Path, league_path: Path, weeks_path: Path,
+        schedule_path: Path, adjustments_path: Path) -> RunResult:
+    """算 12 隊本週的對戰、先發與 streaming，新增一組 projection.matchup_*（spec §5）；`nba-analysis matchup` 與
+    `nba update` 共用。名單整表覆寫到 league.roster，與結果在同一個 transaction 寫入。
+    週曆、賽程、名單檔、league.json、params.json 的 matchup 區塊或該季預測不存在，或已過最後一週時回傳略過原因；
+    其他問題直接拋出。"""
+    for path in (weeks_path, schedule_path, rosters_path, league_path):
+        if not path.exists():
+            return RunResult(False, f"skipped: {path} not found")
+    method, variance_scale = load_moves_params(params_path, "matchup")
+    if variance_scale is None:
+        return RunResult(False, "skipped: params.json has no matchup block; run nba-analysis backtest-matchup")
+    weeks = load_weeks(weeks_path)
+    if not (weeks["season"] == season).any():
+        return RunResult(False, f"skipped: {weeks_path.name} has no season {season}")
+    week = target_week(weeks, season, as_of)
+    if week is None:
+        return RunResult(False, f"skipped: {as_of + timedelta(days=1)} is after the last week of season {season}")
+    players = wh.load_players(conn)
+    known = set(players["player_id"])
+    league = load_league(rosters_path, league_path, known)
+    matchups = load_matchups(schedule_path, weeks, set(league.rosters["team"]))
+    try:
+        _, proj, values, source = load_projection(conn, season, method)
+    except NoProjectionError as exc:
+        return RunResult(False, f"skipped: {exc}")
+    adjustments = active_adjustments(load_inseason_adjustments(adjustments_path, known), season, as_of)
+    player_weeks = wh.load_player_weeks(conn)
+    window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
+    schedule = wh.load_schedule(conn)
+    inp = build_inputs(week, as_of, league, opponents(matchups, season, week.week), proj, values, players,
+                       schedule[schedule["season"] == season], wh.load_games(conn), adjustments,
+                       variance_scale * game_variance(window))
+    m = Matchup(week, as_of, source, league.my_team, variance_scale, rosters_dirty(rosters_path, league_path),
+                compute(inp))
+    with conn.transaction():
+        write_roster(conn, league)
+        write_matchup(conn, m)
+    mine = m.team(league.my_team)
+    tail = (f"{mine.team} vs {mine.opponent} E = {mine.expected_wins:.2f}" if mine.opponent
+            else f"{mine.team} has no opponent")
+    return RunResult(True, f"wrote matchup for season {season} week {week.week} ({week.start} – {week.end}) "
+                           f"from {source}: {tail}", m)

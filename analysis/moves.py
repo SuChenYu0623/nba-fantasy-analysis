@@ -62,19 +62,25 @@ class NoProjectionError(ValueError):
     """該季沒有 B 快照也沒有 A 季前預測。"""
 
 
-def load_state(conn, season: int, league: League, method: str, variance_scale: float,
-               players: pd.DataFrame) -> LeagueState:
-    """預測來源：最新的 B 快照；沒有快照時用 A 季前預測（spec §3.2）。τ² 乘以 variance_scale（spec §4）。"""
+def load_projection(conn, season: int, method: str) -> tuple[date | None, pd.DataFrame, pd.DataFrame, str]:
+    """預測來源（spec §3.2）：最新的 B 快照；沒有快照時用 A 季前預測。回傳 (快照日或 None, 預測, 估值, 來源字串)；D 共用。"""
     as_of, proj, values = read_latest_snapshot(conn, season)
     if as_of is not None:
+        return as_of, proj, values, f"B 季中快照 {as_of}"
+    proj, values = read_projection(conn, season), read_values(conn, season, method)
+    if proj.empty:
+        raise NoProjectionError(f"season {season} 沒有預測，請先執行 nba-analysis project --season {season}")
+    return None, proj, values, f"A 季前預測（{season} 季）"
+
+
+def load_state(conn, season: int, league: League, method: str, variance_scale: float,
+               players: pd.DataFrame) -> LeagueState:
+    """預測來源見 load_projection；τ² 乘以 variance_scale（spec §4）。"""
+    as_of, proj, values, source = load_projection(conn, season, method)
+    if as_of is not None:
         weeks = remaining_weeks(wh.load_fantasy_weeks(conn), season, as_of)
-        source = f"B 季中快照 {as_of}"
     else:
-        proj, values = read_projection(conn, season), read_values(conn, season, method)
-        if proj.empty:
-            raise NoProjectionError(f"season {season} 沒有預測，請先執行 nba-analysis project --season {season}")
         weeks = wh.load_week_counts(conn)[season]
-        source = f"A 季前預測（{season} 季）"
     on_roster = set(players.loc[players["on_current_roster"].astype(bool), "player_id"])
     player_weeks = wh.load_player_weeks(conn)
     window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
@@ -322,20 +328,21 @@ class RunResult:
     runs: int = 0
 
 
-def load_moves_params(path: Path) -> tuple[str, float | None]:
-    """讀一次 params.json，回傳 (valuation.method, moves.variance_scale；沒有 moves 區塊時為 None)。"""
+def load_moves_params(path: Path, block: str = "moves") -> tuple[str, float | None]:
+    """讀一次 params.json，回傳 (valuation.method, <block>.variance_scale；沒有該區塊時為 None)。
+    block 為 moves（C）或 matchup（D）。"""
     if not path.exists():
         raise FileNotFoundError(f"{path} 不存在，請先執行 nba-analysis backtest")
     try:
         raw = json.loads(path.read_text())
         method = raw["valuation"]["method"]
-        if "moves" not in raw:
+        if block not in raw:
             return method, None
-        scale = float(raw["moves"]["variance_scale"])
+        scale = float(raw[block]["variance_scale"])
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
     if not math.isfinite(scale) or scale <= 0:
-        raise ValueError("params.json is invalid: moves.variance_scale must be a positive number")
+        raise ValueError(f"params.json is invalid: {block}.variance_scale must be a positive number")
     return method, scale
 
 

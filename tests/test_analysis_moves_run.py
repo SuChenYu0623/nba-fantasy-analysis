@@ -264,3 +264,14 @@ def test_rosters_dirty_accepts_relative_paths(tmp_path, monkeypatch):
     assert moves.rosters_dirty(rosters, league) is False
     rosters.write_text("b\n")
     assert moves.rosters_dirty(rosters, league) is True
+
+
+def test_load_moves_params_reads_matchup_block(tmp_path):
+    path = tmp_path / "params.json"
+    path.write_text('{"valuation": {"method": "g"}, "moves": {"variance_scale": 3}}')
+    assert moves.load_moves_params(path, "matchup") == ("g", None)
+    path.write_text('{"valuation": {"method": "g"}, "matchup": {"variance_scale": 2.5}}')
+    assert moves.load_moves_params(path, "matchup") == ("g", 2.5)
+    path.write_text('{"valuation": {"method": "g"}, "matchup": {"variance_scale": 0}}')
+    with pytest.raises(ValueError, match="matchup.variance_scale must be a positive number"):
+        moves.load_moves_params(path, "matchup")

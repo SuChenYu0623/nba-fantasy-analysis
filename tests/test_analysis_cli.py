@@ -6,11 +6,13 @@ import pandas as pd
 from typer.testing import CliRunner
 
 import analysis.cli as cli
+from analysis import weekly
 from analysis.inseason import RunResult
 from analysis.projection import PROJECTION_COLUMNS
 from analysis.valuation import VALUE_COLUMNS
 from tests.analysis_support import frame
 from tests.support import truncate_projection
+from tests.test_analysis_weekly_store import sample
 
 runner = CliRunner()
 
@@ -210,3 +212,32 @@ def test_inseason_command(monkeypatch, conn, tmp_path):
     assert seen == {"season": 2027, "as_of": date(2026, 11, 5)}
     bad = runner.invoke(cli.app, ["inseason", "--season", "2027", "--as-of", "11/05"])
     assert bad.exit_code == 1 and "YYYY-MM-DD" in bad.output
+
+
+def test_matchup_command_prints_summary(monkeypatch, conn, tmp_path):
+    use_db(monkeypatch, conn, tmp_path)
+    seen = {}
+
+    def fake_run(c, season, as_of, *paths):
+        seen.update(season=season, as_of=as_of, paths=paths)
+        return weekly.RunResult(True, "wrote matchup for season 2027 week 3", sample())
+
+    monkeypatch.setattr(cli.weekly, "run", fake_run)
+    monkeypatch.setattr(cli, "today_et", lambda: date(2026, 11, 2))
+    monkeypatch.setattr(cli.wh, "load_players", lambda c: pd.DataFrame({"player_id": ["a1", "f1"],
+                                                                        "display_name": ["Alpha", "Free"]}))
+    result = runner.invoke(cli.app, ["matchup", "--season", "2027"])
+    assert result.exit_code == 0, result.output
+    assert seen["season"] == 2027 and seen["as_of"] == date(2026, 11, 2)
+    assert seen["paths"] == (cli.PARAMS_PATH, cli.ROSTERS_PATH, cli.LEAGUE_PATH, cli.WEEKS_PATH, cli.SCHEDULE_PATH,
+                             cli.INSEASON_ADJUSTMENTS_PATH)
+    assert "A vs B：預期勝類數 6.60 : 4.40" in result.output and "2026-11-03 先發：Util Alpha" in result.output
+    assert "1. 簽 Free（剩 3 場）丟 a2：ΔE +0.400，改善 pts，變差 —" in result.output
+    assert result.output.rstrip().endswith("wrote matchup for season 2027 week 3")
+
+
+def test_matchup_command_fails_on_skip(monkeypatch, conn, tmp_path):
+    use_db(monkeypatch, conn, tmp_path)
+    monkeypatch.setattr(cli.weekly, "run", lambda *a: weekly.RunResult(False, "skipped: weeks.csv has no season 2027"))
+    result = runner.invoke(cli.app, ["matchup", "--season", "2027"])
+    assert result.exit_code == 1 and "skipped: weeks.csv has no season 2027" in result.output

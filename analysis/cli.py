@@ -5,7 +5,7 @@ from pathlib import Path
 import typer
 
 from analysis import data as wh
-from analysis import inseason, moves
+from analysis import inseason, moves, weekly
 from analysis.adjustments import AdjustmentError, load_adjustments
 from analysis.backtest import SEEDS, run_backtest
 from analysis.backtest_inseason import run_backtest_inseason
@@ -28,6 +28,8 @@ BACKTEST_DIR = ROOT / "docs" / "backtests"
 REPORTS_DIR = ROOT / "reports"
 ROSTERS_PATH = ROOT / "league" / "rosters.csv"
 LEAGUE_PATH = ROOT / "league" / "league.json"
+WEEKS_PATH = ROOT / "league" / "weeks.csv"
+SCHEDULE_PATH = ROOT / "league" / "schedule.csv"
 
 app = typer.Typer(no_args_is_help=True, help="NBA fantasy 分析引擎：季前初始分數與季中更新")
 
@@ -212,3 +214,19 @@ def moves_cmd(season: int = typer.Option(..., help="目標季（結束年份）"
     out.write_text(moves.render_report(result.moves, names, run_date))
     typer.echo(result.message)
     typer.echo(f"每週預期勝類數 {result.moves.expected_wins:.2f}（{result.moves.state.source}）→ {out}")
+
+
+@app.command("matchup")
+def matchup_cmd(season: int = typer.Option(..., help="目標季（結束年份）")) -> None:
+    """本週對戰：12 隊的類別勝率、每日先發與 streaming 新增一組到 projection.matchup_*、覆寫 league.roster，並印出我隊摘要。"""
+    with connect() as conn:
+        try:
+            result = weekly.run(conn, season, today_et(), PARAMS_PATH, ROSTERS_PATH, LEAGUE_PATH, WEEKS_PATH,
+                                SCHEDULE_PATH, INSEASON_ADJUSTMENTS_PATH)
+        except (FileNotFoundError, ValueError) as exc:
+            _fail(str(exc))
+        if not result.written:
+            _fail(result.message)
+        names = wh.load_players(conn).set_index("player_id")["display_name"]
+    typer.echo(weekly.render_summary(result.matchup, names))
+    typer.echo(result.message)
