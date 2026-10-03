@@ -1,0 +1,65 @@
+import json
+
+import pytest
+
+from analysis.league import LeagueError, load_league
+
+HEADER = "team,player_id,name,yahoo_positions,slot\n"
+KNOWN = {f"{t}{i}" for t in range(12) for i in range(3)}
+
+
+def rows(teams: int = 12) -> str:
+    out = []
+    for t in range(teams):
+        out.append(f"T{t},{t}0,Player {t}0,PG,PG")
+        out.append(f"T{t},{t}1,Player {t}1,C,BN")
+        out.append(f"T{t},{t}2,Player {t}2,SF,IL")
+    return "\n".join(out) + "\n"
+
+
+def write(tmp_path, body: str, my_team: str = "T0"):
+    rosters, league = tmp_path / "rosters.csv", tmp_path / "league.json"
+    rosters.write_text(HEADER + body)
+    league.write_text(json.dumps({"my_team": my_team}, ensure_ascii=False))
+    return rosters, league
+
+
+def test_loads_league_and_active_excludes_il(tmp_path):
+    league = load_league(*write(tmp_path, rows()), KNOWN)
+    assert league.my_team == "T0"
+    assert list(league.rosters.columns) == ["team", "player_id", "name", "yahoo_positions", "slot"]
+    active = league.active()
+    assert len(active) == 12 and active["T0"] == ["00", "01"]
+
+
+def test_reports_every_problem(tmp_path):
+    body = rows(11) + "T11,999,Ghost,PG,PG\nT11,00,Dup,PG,BN\nT11,111,,PG,Bench\n"
+    with pytest.raises(LeagueError) as exc:
+        load_league(*write(tmp_path, body), KNOWN | {"111"})
+    msg = str(exc.value)
+    for expected in ("line 35: unknown player_id 999", "line 36: player_id 00 duplicates line 2",
+                     "line 37: name is required", "line 37: slot must be one of"):
+        assert expected in msg
+
+
+def test_team_count_must_be_twelve(tmp_path):
+    with pytest.raises(LeagueError, match="expected 12 teams, got 11"):
+        load_league(*write(tmp_path, rows(11)), KNOWN)
+
+
+def test_my_team_must_exist(tmp_path):
+    with pytest.raises(LeagueError, match="my_team 'T0 ' is not a team"):
+        load_league(*write(tmp_path, rows(), my_team="T0 "), KNOWN)
+
+
+def test_missing_files_and_columns(tmp_path):
+    with pytest.raises(LeagueError, match="不存在"):
+        load_league(tmp_path / "none.csv", tmp_path / "league.json", KNOWN)
+    rosters, league = write(tmp_path, rows())
+    rosters.write_text("team,player_id\n")
+    with pytest.raises(LeagueError, match="missing columns"):
+        load_league(rosters, league, KNOWN)
+    rosters, league = write(tmp_path, rows())
+    league.write_text("{}")
+    with pytest.raises(LeagueError, match="league.json is invalid"):
+        load_league(rosters, league, KNOWN)
