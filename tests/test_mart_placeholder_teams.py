@@ -37,3 +37,8 @@ def test_placeholder_team_excluded_from_schedule(wh):
         "SELECT games_scheduled FROM mart.fct_team_week_schedule WHERE season = 2027 AND team_id = %s", (wh.home_id,)
     ).fetchall()
     assert rows == [(1,)]
+
+
+def test_team_game_includes_future_and_excludes_placeholders(wh):
+    rows = wh.execute("SELECT season, event_id, game_date_et, team_id FROM mart.fct_team_game WHERE event_id = '999000001'").fetchall()
+    assert rows == [(2027, "999000001", date(2026, 11, 9), wh.home_id)]

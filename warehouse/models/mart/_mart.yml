@@ -22,6 +22,12 @@ models:
           arguments:
             column_name: "season || '-' || week_num || '-' || player_id"
 
+  - name: fct_team_game
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "event_id || '-' || team_id"
+
   - name: fct_team_week_schedule
     data_tests:
       - unique:

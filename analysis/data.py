@@ -56,3 +56,12 @@ def load_players(conn) -> pd.DataFrame:
         conn,
         "SELECT player_id, display_name, current_team_id, position, on_current_roster FROM mart.dim_player ORDER BY player_id",
     )
+
+
+def load_schedule(conn) -> pd.DataFrame:
+    """各隊賽程（含未開打），比賽集合同 mart.fct_team_game。"""
+    return _frame(conn, "SELECT season, game_date_et AS game_date, team_id FROM mart.fct_team_game ORDER BY season, game_date_et, team_id")
+
+
+def load_fantasy_weeks(conn) -> pd.DataFrame:
+    return _frame(conn, "SELECT season, week_num, start_date, end_date FROM mart.dim_fantasy_week ORDER BY season, week_num")

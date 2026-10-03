@@ -46,3 +46,14 @@ def test_projection_tables_exist(wh):
         "SELECT table_name FROM information_schema.tables WHERE table_schema = 'projection'"
     ).fetchall()
     assert {r[0] for r in rows} == {"player_projection", "player_value", "player_prior", "inseason_projection", "inseason_value"}
+
+
+def test_load_schedule_and_fantasy_weeks(wh):
+    schedule = data.load_schedule(wh)
+    assert list(schedule.columns) == ["season", "game_date", "team_id"]
+    assert len(schedule) == 14  # fixture：7 場例行賽 × 2 隊
+    assert set(schedule["game_date"]) == {date(2026, 3, 15)}
+    weeks = data.load_fantasy_weeks(wh)
+    assert list(weeks.columns) == ["season", "week_num", "start_date", "end_date"]
+    week = weeks[(weeks["season"] == 2026) & (weeks["start_date"] == date(2026, 3, 9))]
+    assert week["end_date"].tolist() == [date(2026, 3, 15)]
