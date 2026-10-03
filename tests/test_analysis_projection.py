@@ -201,3 +201,15 @@ def test_age_adjust_moves_rate_by_curve_delta():
     on = pj.project(df, bios, OPEN, 2026, pj.ProjectionParams(1.0, "league", "season", True)).set_index("player_id")
     assert on.loc["young", "pts"] - off.loc["young", "pts"] == pytest.approx(3 / 30 * 30)
     assert on.loc["other", "pts"] == pytest.approx(off.loc["other", "pts"])
+
+
+def test_dd_keeps_minutes_variation_at_own_average_minutes():
+    # 20/40 分鐘交替、每分鐘效率相同；只有 40 分鐘那幾場是雙十。以自己的平均 30 分鐘預測時，雙十率應維持原始的 0.5。
+    rows = []
+    for i in range(20):
+        mins = 40 if i % 2 else 20
+        rows.append(game("v", date(2025, 1, 1) + timedelta(days=i), 2025, minutes=mins, pts=mins // 2, reb=mins // 4))
+    df = frame(rows)
+    index = pd.Index(["v"])
+    made, n = pj._dd_inputs(df, np.ones(len(df)), pd.Series([30.0], index=index))
+    assert made["v"] / n["v"] == pytest.approx(0.5)

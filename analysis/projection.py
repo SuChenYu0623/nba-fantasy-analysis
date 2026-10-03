@@ -238,9 +238,11 @@ def _pools(train: pd.DataFrame, weights: np.ndarray, index: pd.Index) -> dict[st
 
 
 def _dd_inputs(train: pd.DataFrame, weights: np.ndarray, minutes: pd.Series) -> tuple[pd.Series, pd.Series]:
+    """每位球員一個固定縮放係數 = 預期分鐘 / 時間加權平均每場分鐘，保留場與場之間的分鐘起伏（雙十集中在高分鐘場次）。"""
     t = train.assign(w=weights)
     t = t[t["minutes"] > 0]
-    factor = t["player_id"].map(minutes).fillna(0.0) / t["minutes"]
+    avg_minutes = (t["w"] * t["minutes"]).groupby(t["player_id"]).sum() / t["w"].groupby(t["player_id"]).sum()
+    factor = t["player_id"].map(minutes).fillna(0.0) / t["player_id"].map(avg_minutes)
     hits = sum((t[c] * factor >= 10).astype(int) for c in DD_CATS) >= 2
     codes = minutes.index.get_indexer(t["player_id"])
     made, n = _effective_arrays(codes, len(minutes), hits.to_numpy(dtype=float), np.ones(len(t)), t["w"].to_numpy(dtype=float))
