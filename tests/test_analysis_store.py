@@ -1,7 +1,13 @@
+from datetime import date
+
+import numpy as np
 import pandas as pd
 
-from analysis.projection import PROJECTION_COLUMNS
-from analysis.store import params_hash, read_projection, write_projection, write_values
+from analysis.projection import PRIOR_COLUMNS, PROJECTION_COLUMNS
+from analysis.store import (
+    INSEASON_COLUMNS, params_hash, read_prior, read_projection, write_prior, write_projection, write_snapshot,
+    write_values,
+)
 from analysis.valuation import VALUE_COLUMNS
 from tests.support import truncate_projection
 
@@ -31,3 +37,42 @@ def test_write_values(conn):
     write_values(conn, 2027, values, "h")
     write_values(conn, 2027, values, "h")
     assert conn.execute("SELECT count(*), max(rank) FROM projection.player_value").fetchone() == (1, 1)
+
+
+def _prior(value: float) -> pd.DataFrame:
+    return pd.DataFrame(
+        [{"player_id": "1", "key": "r_pts", "value": value, "strength": 120.0},
+         {"player_id": "1", "key": "minutes", "value": 30.0, "strength": np.nan}],
+        columns=PRIOR_COLUMNS,
+    )
+
+
+def test_write_and_read_prior_overwrites_season(conn):
+    truncate_projection(conn)
+    write_prior(conn, 2027, _prior(0.5), "h1")
+    write_prior(conn, 2027, _prior(0.7), "h2")
+    write_prior(conn, 2026, _prior(0.1), "h0")
+    back = read_prior(conn, 2027).set_index("key")
+    assert list(read_prior(conn, 2027).columns) == PRIOR_COLUMNS
+    assert back.loc["r_pts", "value"] == 0.7 and back.loc["r_pts", "strength"] == 120.0
+    assert np.isnan(back.loc["minutes", "strength"])
+    assert read_prior(conn, 2028).empty
+
+
+def _snapshot_rows(minutes: float):
+    proj = pd.DataFrame([{c: 1.0 for c in INSEASON_COLUMNS} | {"player_id": "1", "position": "G", "adjusted": False,
+                                                                "minutes": minutes, "games_played": 3}])
+    values = pd.DataFrame([{c: 0.5 for c in VALUE_COLUMNS} | {"player_id": "1", "rank": 1, "method": "g"}])
+    return proj, values
+
+
+def test_snapshot_same_day_overwrites_other_days_kept(conn):
+    truncate_projection(conn)
+    write_snapshot(conn, 2027, date(2026, 11, 1), *_snapshot_rows(30.0), "h")
+    write_snapshot(conn, 2027, date(2026, 11, 2), *_snapshot_rows(31.0), "h")
+    write_snapshot(conn, 2027, date(2026, 11, 2), *_snapshot_rows(32.0), "h")
+    rows = conn.execute(
+        "SELECT as_of, minutes, games_played FROM projection.inseason_projection ORDER BY as_of"
+    ).fetchall()
+    assert rows == [(date(2026, 11, 1), 30.0, 3), (date(2026, 11, 2), 32.0, 3)]
+    assert conn.execute("SELECT count(*) FROM projection.inseason_value").fetchone() == (2,)

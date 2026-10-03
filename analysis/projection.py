@@ -11,6 +11,7 @@ PCT_STATS = {"fg": ("fgm", "fga"), "ft": ("ftm", "fta"), "tp": ("tpm", "tpa")}
 DD_CATS = ("pts", "reb", "ast", "stl", "blk")
 OUTPUT_STATS = ("fgm", "fga", "ftm", "fta", "tpm", "tpa", "pts", "reb", "ast", "stl", "blk", "tov")
 PROJECTION_COLUMNS = ["player_id", "position", "minutes", "games", "adjusted", *OUTPUT_STATS, "dd_rate"]
+PRIOR_COLUMNS = ["player_id", "key", "value", "strength"]
 SEASON_GAMES = 82
 TRAIN_SEASONS = 2
 ROTATION_MINUTES = 1000
