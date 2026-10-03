@@ -1,5 +1,6 @@
 import json
 import subprocess
+from pathlib import Path
 from datetime import date, timedelta
 
 import pandas as pd
@@ -103,9 +104,9 @@ def test_run_records_snapshot_as_of(env):
 def test_run_skips_without_league_files_or_moves_block(env):
     conn, params, rosters, league = env
     r = moves.run(conn, 2027, params, rosters.parent / "nope.csv", league)
-    assert not r.written and r.moves is None and r.message == "skipped: nope.csv not found"
+    assert not r.written and r.moves is None and r.message == f"skipped: {rosters.parent / 'nope.csv'} not found"
     r = moves.run(conn, 2027, params, rosters, league.parent / "nope.json")
-    assert not r.written and r.message == "skipped: nope.json not found"
+    assert not r.written and r.message == f"skipped: {league.parent / 'nope.json'} not found"
     params.write_text(json.dumps({"valuation": {"method": "g"}}))
     r = moves.run(conn, 2027, params, rosters, league)
     assert not r.written and r.message == "skipped: params.json has no moves block; run nba-analysis backtest-moves"
@@ -167,6 +168,21 @@ def test_rosters_dirty_detects_uncommitted_change(tmp_path):
     league.write_text("{}")
     subprocess.run([*git, "add", "."], cwd=tmp_path, check=True)
     subprocess.run([*git, "commit", "-q", "-m", "x"], cwd=tmp_path, check=True)
+    assert moves.rosters_dirty(rosters, league) is False
+    rosters.write_text("b\n")
+    assert moves.rosters_dirty(rosters, league) is True
+
+
+def test_rosters_dirty_accepts_relative_paths(tmp_path, monkeypatch):
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "league").mkdir()
+    (tmp_path / "league" / "rosters.csv").write_text("a\n")
+    (tmp_path / "league" / "league.json").write_text("{}")
+    subprocess.run([*git, "add", "."], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "x"], cwd=tmp_path, check=True)
+    monkeypatch.chdir(tmp_path)
+    rosters, league = Path("league/rosters.csv"), Path("league/league.json")
     assert moves.rosters_dirty(rosters, league) is False
     rosters.write_text("b\n")
     assert moves.rosters_dirty(rosters, league) is True

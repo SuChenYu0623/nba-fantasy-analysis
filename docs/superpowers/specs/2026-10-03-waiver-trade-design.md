@@ -122,9 +122,9 @@ league/
 analysis/
 ├── league.py            # 新：讀取與驗證名單
 ├── matchup.py           # 新：§4 每類勝率與預期勝類數
-├── moves.py             # 新：§5 waiver／交易搜尋與報告
+├── moves.py             # 新：§5 waiver／交易搜尋與報告，並寫入 projection.moves_*（run、write_moves）
 ├── backtest_moves.py    # 新：§6 校準
-└── cli.py               # 改：moves、backtest-moves 指令
+└── cli.py               # 改：moves、backtest-moves 指令（moves 是 moves.run 的薄包裝）
 ```
 
 - `matchup.py` 只依賴預測與 τ²，不讀名單，供 D 重用。

@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from analysis import moves
+from analysis import data as wh, moves
 from analysis.categories import CATEGORIES
 from analysis.league import League
 from analysis.projection import PROJECTION_COLUMNS
@@ -96,7 +96,7 @@ def test_load_state_scales_tau2(conn, monkeypatch):
     write_projection(conn, 2027, proj_rows(["a1", "b1"]), "h")
     write_values(conn, 2027, pd.DataFrame([{c: 1.0 for c in VALUE_COLUMNS} | {"player_id": p, "rank": i + 1, "method": "g"}
                                            for i, p in enumerate(["a1", "b1"])]), "h")
-    state = moves.load_state(conn, 2027, league, "g", 3.0)
+    state = moves.load_state(conn, 2027, league, "g", 3.0, wh.load_players(conn))
     assert (state.tau2 == 3.0).all() and state.variance_scale == 3.0
 
 
@@ -108,11 +108,11 @@ def test_load_state_prefers_snapshot_else_preseason(conn, monkeypatch):
     write_projection(conn, 2027, proj, "h")
     write_values(conn, 2027, pd.DataFrame([{c: 1.0 for c in VALUE_COLUMNS} | {"player_id": p, "rank": i + 1, "method": "g"}
                                            for i, p in enumerate(["a1", "b1"])]), "h")
-    pre = moves.load_state(conn, 2027, league, "g", 1.0)
+    pre = moves.load_state(conn, 2027, league, "g", 1.0, wh.load_players(conn))
     assert pre.source == "A 季前預測（2027 季）" and pre.as_of is None
     assert pre.x.loc["a1", "pts"] == pytest.approx(10.0 * 82 / 20)
     _snapshot(conn, date(2026, 11, 3), 10.0)
-    mid = moves.load_state(conn, 2027, league, "g", 1.0)
+    mid = moves.load_state(conn, 2027, league, "g", 1.0, wh.load_players(conn))
     assert mid.source == "B 季中快照 2026-11-03" and mid.as_of == date(2026, 11, 3)
     assert mid.x.loc["a1", "pts"] == pytest.approx(10.0 * 82 / 2)  # end_date >= 11-03：11-08、11-15 兩週
 
@@ -121,4 +121,4 @@ def test_load_state_without_any_projection_fails(conn, monkeypatch):
     truncate_projection(conn)
     _load_env(monkeypatch, 4)
     with pytest.raises(ValueError, match="nba-analysis project --season 2027"):
-        moves.load_state(conn, 2027, league_of({"A": [("a1", "PG")]}), "g", 1.0)
+        moves.load_state(conn, 2027, league_of({"A": [("a1", "PG")]}), "g", 1.0, wh.load_players(conn))

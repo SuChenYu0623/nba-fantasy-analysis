@@ -67,9 +67,9 @@ def test_moves_command_writes_db_and_report(monkeypatch, tmp_path):
 
 
 def test_moves_command_fails_on_skip_or_error_without_report(monkeypatch, tmp_path):
-    _cli_env(monkeypatch, tmp_path, lambda *a: moves.RunResult(False, "skipped: rosters.csv not found"))
+    _cli_env(monkeypatch, tmp_path, lambda *a: moves.RunResult(False, "skipped: league/rosters.csv not found"))
     result = runner.invoke(cli.app, ["moves", "--season", "2027"])
-    assert result.exit_code == 1 and "rosters.csv not found" in result.output
+    assert result.exit_code == 1 and "league/rosters.csv not found" in result.output
 
     def bad(*a):
         raise LeagueError("line 2: unknown player_id x")

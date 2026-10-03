@@ -26,8 +26,6 @@ class League:
 
 
 def load_league(rosters_path: Path, league_path: Path, known_players: set[str]) -> League:
-    if not rosters_path.exists():
-        raise LeagueError(f"{rosters_path} 不存在")
     try:
         df = pd.read_csv(rosters_path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
     except pd.errors.EmptyDataError as exc:
@@ -56,8 +54,6 @@ def load_league(rosters_path: Path, league_path: Path, known_players: set[str]) 
         problems.append(f"expected {LEAGUE_TEAMS} teams, got {len(teams)}")
     if problems:
         raise LeagueError("\n".join(problems))
-    if not league_path.exists():
-        raise LeagueError(f"{league_path} 不存在")
     try:
         my_team = json.loads(league_path.read_text())["my_team"]
     except (KeyError, TypeError, json.JSONDecodeError) as exc:

@@ -52,9 +52,7 @@ def test_my_team_must_exist(tmp_path):
         load_league(*write(tmp_path, rows(), my_team="T0 "), KNOWN)
 
 
-def test_missing_files_and_columns(tmp_path):
-    with pytest.raises(LeagueError, match="不存在"):
-        load_league(tmp_path / "none.csv", tmp_path / "league.json", KNOWN)
+def test_missing_columns_and_invalid_league_json(tmp_path):
     rosters, league = write(tmp_path, rows())
     rosters.write_text("team,player_id\n")
     with pytest.raises(LeagueError, match="missing columns"):

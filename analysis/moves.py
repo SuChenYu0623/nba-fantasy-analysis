@@ -62,7 +62,8 @@ class NoProjectionError(ValueError):
     """該季沒有 B 快照也沒有 A 季前預測。"""
 
 
-def load_state(conn, season: int, league: League, method: str, variance_scale: float) -> LeagueState:
+def load_state(conn, season: int, league: League, method: str, variance_scale: float,
+               players: pd.DataFrame) -> LeagueState:
     """預測來源：最新的 B 快照；沒有快照時用 A 季前預測（spec §3.2）。τ² 乘以 variance_scale（spec §4）。"""
     as_of, proj, values = read_latest_snapshot(conn, season)
     if as_of is not None:
@@ -74,7 +75,6 @@ def load_state(conn, season: int, league: League, method: str, variance_scale: f
             raise NoProjectionError(f"season {season} 沒有預測，請先執行 nba-analysis project --season {season}")
         weeks = wh.load_week_counts(conn)[season]
         source = f"A 季前預測（{season} 季）"
-    players = wh.load_players(conn)
     on_roster = set(players.loc[players["on_current_roster"].astype(bool), "player_id"])
     player_weeks = wh.load_player_weeks(conn)
     window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
@@ -327,6 +327,7 @@ def load_moves_params(path: Path) -> tuple[str, float | None]:
 
 def rosters_dirty(rosters_path: Path, league_path: Path) -> bool:
     """名單檔或 league.json 有未 commit 的修改；git 不存在或不在 repo 內時視為 False。"""
+    rosters_path, league_path = rosters_path.resolve(), league_path.resolve()
     try:
         out = subprocess.run(["git", "status", "--porcelain", "--", str(rosters_path), str(league_path)],
                              cwd=rosters_path.parent, capture_output=True, text=True)
@@ -340,13 +341,14 @@ def run(conn, season: int, params_path: Path, rosters_path: Path, league_path: P
     名單檔、league.json、params.json 的 moves 區塊或該季預測不存在時回傳略過原因；其他問題直接拋出。"""
     for path in (rosters_path, league_path):
         if not path.exists():
-            return RunResult(False, f"skipped: {path.name} not found")
+            return RunResult(False, f"skipped: {path} not found")
     method, variance_scale = load_moves_params(params_path)
     if variance_scale is None:
         return RunResult(False, "skipped: params.json has no moves block; run nba-analysis backtest-moves")
-    league = load_league(rosters_path, league_path, set(wh.load_players(conn)["player_id"]))
+    players = wh.load_players(conn)
+    league = load_league(rosters_path, league_path, set(players["player_id"]))
     try:
-        state = load_state(conn, season, league, method, variance_scale)
+        state = load_state(conn, season, league, method, variance_scale, players)
     except NoProjectionError as exc:
         return RunResult(False, f"skipped: {exc}")
     m = compute(state, rosters_dirty(rosters_path, league_path))
