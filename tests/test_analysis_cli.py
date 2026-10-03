@@ -170,6 +170,20 @@ def test_backtest_inseason_exit_code_follows_pass(monkeypatch, conn, tmp_path):
     assert ok.exit_code == 0 and "已更新 inseason 區塊" in ok.output
 
 
+def test_backtest_matchup_exit_code_follows_pass(monkeypatch, conn, tmp_path):
+    use_db(monkeypatch, conn, tmp_path)
+    monkeypatch.setattr(cli, "PARAMS_PATH", tmp_path / "params.json")
+    (tmp_path / "params.json").write_text("{}")
+    outcome = {"passed": False}
+    monkeypatch.setattr(cli, "run_backtest_matchup",
+                        lambda *a: ({"variance_scale": 3.0}, outcome["passed"], tmp_path / "r.md"))
+    failed = runner.invoke(cli.app, ["backtest-matchup"])
+    assert failed.exit_code == 1 and "對戰勝率校準明顯偏差；params.json 未更新" in failed.output
+    outcome["passed"] = True
+    ok = runner.invoke(cli.app, ["backtest-matchup"])
+    assert ok.exit_code == 0 and "已更新 matchup 區塊（variance_scale = 3.0）" in ok.output
+
+
 def test_inseason_command_reports_missing_params_cleanly(monkeypatch, conn, tmp_path):
     use_db(monkeypatch, conn, tmp_path)
 
