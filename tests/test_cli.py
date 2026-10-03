@@ -4,6 +4,7 @@ import pytest
 from typer.testing import CliRunner
 
 import ingest.cli as cli
+from analysis.inseason import RunResult
 from ingest import pipeline
 from ingest.pipeline import RunStats
 
@@ -32,6 +33,15 @@ def env(monkeypatch, settings, test_db, conn):
 
     monkeypatch.setattr(cli, "run_dbt", fake_dbt)
     monkeypatch.setattr(cli, "backup_db", fake_backup)
+    calls["inseason"] = []
+
+    def fake_inseason(conn, season, as_of, params_path, adjustments_path):
+        calls["inseason"].append((season, as_of))
+        if calls.get("inseason_raise"):
+            raise calls["inseason_raise"]
+        return calls.get("inseason_result", RunResult(False, "skipped: test", 0))
+
+    monkeypatch.setattr(cli.analysis_inseason, "run", fake_inseason)
     return calls
 
 
@@ -139,3 +149,45 @@ def test_keyboard_interrupt_during_backup_marks_failed(env, conn, monkeypatch):
     assert result.exit_code != 0
     assert last_run(conn)[2] == "failed"
     assert last_run(conn)[4][-1]["table"] == "exception"
+
+
+def test_update_writes_inseason_snapshot(env, conn, monkeypatch):
+    env["inseason_result"] = RunResult(True, "wrote 3 players for season 2027 as of 2026-11-05", 3)
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats({"espn_news": 1}, []))
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code == 0, result.output
+    assert last_run(conn)[2:4] == ("success", {"espn_news": 1, "inseason_projection": 3})
+    assert "wrote 3 players" in result.output
+    assert len(env["inseason"]) == 1
+
+
+def test_update_skipped_inseason_is_success(env, conn, monkeypatch):
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code == 0
+    assert "inseason: skipped: test" in result.output
+    assert last_run(conn)[2] == "success"
+
+
+def test_update_inseason_failure_is_partial_and_still_backs_up(env, conn, monkeypatch):
+    env["inseason_raise"] = RuntimeError("boom")
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    result = runner.invoke(cli.app, ["update"])
+    assert result.exit_code == 1
+    status, errors = last_run(conn)[2], last_run(conn)[4]
+    assert status == "partial"
+    assert errors[0]["table"] == "inseason" and "boom" in errors[0]["error"]
+    assert env["backup"] == 1
+
+
+def test_update_skips_inseason_when_dbt_test_fails(env, conn, monkeypatch):
+    env["dbt_fail"] = {"test": 1}
+    monkeypatch.setattr(pipeline, "update", lambda c, client, today: RunStats())
+    runner.invoke(cli.app, ["update"])
+    assert env["inseason"] == []
+
+
+def test_backfill_does_not_run_inseason(env, conn, monkeypatch):
+    monkeypatch.setattr(pipeline, "backfill", lambda c, client, season: RunStats())
+    runner.invoke(cli.app, ["backfill", "--season", "2026"])
+    assert env["inseason"] == []

@@ -1,7 +1,7 @@
 # 季中每日更新（子專案 B）— 設計文件
 
 - 日期：2026-10-03
-- 狀態：待審閱
+- 狀態：已實作
 - 範圍：分析引擎 4 個子專案中的 B（見 `2026-10-03-preseason-valuation-design.md` §1.1）
 - 依賴：子專案 A（季前預測與估值）、資料倉儲
 
@@ -149,7 +149,7 @@ Alembic migration `0004`：
 | `nba-analysis backtest-inseason` | §6 |
 | `nba-analysis project --season 2027 [--force-prior]` | 既有指令；新增寫入 `player_prior` 與凍結檢查 |
 
-- `nba update` 在 dbt 成功後呼叫 `analysis.inseason.run(conn, season, as_of)`。`ingest` 因此 import `analysis`；`analysis` 仍不 import `ingest`。
+- `nba update` 只在 dbt seed、run、test 都成功時，於 dbt 之後呼叫 `analysis.inseason.run(conn, season, as_of)`。`ingest` 因此 import `analysis`；`analysis` 仍不 import `ingest`。
 - 略過（例行賽以外、該季沒有 `player_prior`、`params.json` 沒有 `inseason` 區塊）：記錄原因，不算錯誤。
 - 失敗：錯誤寫入 `raw.ingest_run.errors`，狀態為 `partial`，不阻擋備份。
 - 同一個 commit 更新 README（指令表、分層說明）。

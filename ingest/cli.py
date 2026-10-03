@@ -1,5 +1,6 @@
 import subprocess
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 import psycopg
@@ -7,6 +8,8 @@ import typer
 from alembic import command as alembic_command
 from alembic.config import Config
 
+from analysis import inseason as analysis_inseason
+from analysis.cli import INSEASON_ADJUSTMENTS_PATH, PARAMS_PATH
 from ingest import pipeline
 from ingest.backup import backup_db
 from ingest.config import load_settings
@@ -37,9 +40,10 @@ def backfill(season: int = typer.Option(..., help="結束年份，例如 2026 �
 
 @app.command()
 def update() -> None:
-    """每日更新：賽程、summary、名單、傷病、新聞 → dbt → 備份。"""
+    """每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照 → 備份。"""
     today = pipeline.today_et()
-    code = _run("update", {"today": today.isoformat()}, lambda conn, client: pipeline.update(conn, client, today), backup=True)
+    code = _run("update", {"today": today.isoformat()}, lambda conn, client: pipeline.update(conn, client, today),
+                backup=True, after_dbt=lambda conn, stats: _update_inseason(conn, stats, today))
     raise typer.Exit(code)
 
 
@@ -56,7 +60,8 @@ def backup() -> None:
     typer.echo(backup_db(load_settings()))
 
 
-def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool) -> int:
+def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool,
+         after_dbt: Callable[[psycopg.Connection, RunStats], bool] | None = None) -> int:
     settings = load_settings()
     with psycopg.connect(settings.dsn()) as conn:
         run_id = start_run(conn, command, args)
@@ -71,6 +76,8 @@ def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool) -
             else:
                 if _dbt_failed("test", stats):
                     status = "failed"
+                elif after_dbt is not None and after_dbt(conn, stats) and status == "success":
+                    status = "partial"
                 if backup:
                     try:
                         backup_db(settings)
@@ -87,6 +94,21 @@ def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool) -
             conn.commit()
     _print_summary(status, stats)
     return 0 if status == "success" else 1
+
+
+def _update_inseason(conn: psycopg.Connection, stats: RunStats, today: date) -> bool:
+    """dbt 後產生季中快照（analysis spec 2026-10-03-inseason-update-design §8）。回傳是否失敗；失敗不阻擋備份。"""
+    try:
+        result = analysis_inseason.run(conn, analysis_inseason.season_of(today), today, PARAMS_PATH, INSEASON_ADJUSTMENTS_PATH)
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        stats.errors.append({"table": "inseason", "key": today.isoformat(), "url": None, "error": repr(exc)})
+        return True
+    typer.echo(f"inseason: {result.message}")
+    if result.written:
+        stats.counts["inseason_projection"] = result.players
+    return False
 
 
 def _dbt_failed(step: str, stats: RunStats) -> bool:
