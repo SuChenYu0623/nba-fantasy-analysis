@@ -81,6 +81,8 @@ def value_players(proj: pd.DataFrame, weeks: int, method: str, tau2: dict[str, f
         if set(new_pool) == set(pool):
             break
         pool = new_pool
+    else:
+        raise ValueError(f"valuation pool did not converge after {MAX_POOL_ITERATIONS} iterations")
     order = _ranked(total)
     out = scores.loc[order].copy()
     out["total"] = total.loc[order]

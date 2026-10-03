@@ -103,3 +103,10 @@ def test_weekly_variance():
     assert tau2["pts"] == pytest.approx(pd.Series([20, 40] * 10).var(ddof=1))
     assert tau2["reb"] == 0.0
     assert tau2["fg_pct"] == pytest.approx(0.0)
+
+
+def test_pool_non_convergence_raises(monkeypatch):
+    p = proj()
+    monkeypatch.setattr(va, "MAX_POOL_ITERATIONS", 1)
+    with pytest.raises(ValueError, match="did not converge"):
+        va.value_players(p, 25, "z")
