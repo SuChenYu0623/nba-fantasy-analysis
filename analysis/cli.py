@@ -1,26 +1,30 @@
 import json
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import typer
 
 from analysis import data as wh
+from analysis import inseason
 from analysis.adjustments import AdjustmentError, load_adjustments
 from analysis.backtest import SEEDS, run_backtest
 from analysis.db import connect
-from analysis.projection import TRAIN_SEASONS, ProjectionParams, project
+from analysis.inseason import today_et
+from analysis.inseason_adjustments import InseasonAdjustmentError
+from analysis.projection import TRAIN_SEASONS, ProjectionParams, project_with_prior
 from analysis.review import current_players, missing_bios, review_list
-from analysis.store import params_hash, read_projection, write_projection, write_values
+from analysis.store import params_hash, read_prior, read_projection, write_prior, write_projection, write_values
 from analysis.valuation import check_dollars, value_players, weekly_variance
 
 ROOT = Path(__file__).resolve().parent.parent
 PARAMS_PATH = ROOT / "projections" / "params.json"
 ADJUSTMENTS_PATH = ROOT / "projections" / "adjustments.csv"
+INSEASON_ADJUSTMENTS_PATH = ROOT / "projections" / "inseason_adjustments.csv"
 MISSING_BIO_LINES = 30
 BACKTEST_DIR = ROOT / "docs" / "backtests"
 REPORTS_DIR = ROOT / "reports"
 
-app = typer.Typer(no_args_is_help=True, help="NBA fantasy 分析引擎：季前初始分數")
+app = typer.Typer(no_args_is_help=True, help="NBA fantasy 分析引擎：季前初始分數與季中更新")
 
 
 def load_params(path: Path) -> tuple[ProjectionParams, str]:
@@ -60,8 +64,9 @@ def review_list_cmd(season: int = typer.Option(..., help="目標季（結束年�
 
 
 @app.command("project")
-def project_cmd(season: int = typer.Option(..., help="目標季（結束年份）")) -> None:
-    """用 params.json ＋ adjustments.csv 算預測，寫入 projection.player_projection。"""
+def project_cmd(season: int = typer.Option(..., help="目標季（結束年份）"),
+                force_prior: bool = typer.Option(False, "--force-prior", help="開季後仍覆寫凍結的季前 prior")) -> None:
+    """用 params.json ＋ adjustments.csv 算預測，寫入 projection.player_projection 與 player_prior。"""
     try:
         params, _ = load_params(PARAMS_PATH)
     except (FileNotFoundError, ValueError) as exc:
@@ -74,9 +79,13 @@ def project_cmd(season: int = typer.Option(..., help="目標季（結束年份�
             _fail(str(exc))
         openers, bios = wh.load_openers(conn), wh.load_bios(conn)
         _require_season(openers, season, "regular-season schedule")
-        everyone = project(games, bios, openers[season], season, params, adjustments)
+        if not force_prior and today_et() >= openers[season] and not read_prior(conn, season).empty:
+            _fail(f"season {season} started on {openers[season]}; player_prior is frozen. Use --force-prior to overwrite it")
+        everyone, prior = project_with_prior(games, bios, openers[season], season, params, adjustments)
         proj = current_players(everyone, players, adjustments, season)
-        write_projection(conn, season, proj, params_hash(PARAMS_PATH, ADJUSTMENTS_PATH))
+        phash = params_hash(PARAMS_PATH, ADJUSTMENTS_PATH)
+        write_projection(conn, season, proj, phash)
+        write_prior(conn, season, prior, phash)
     typer.echo(f"projected {len(proj)} players for season {season} ({int(proj['adjusted'].sum())} adjusted)")
     typer.echo(f"excluded {len(everyone) - len(proj)} players not on a current roster or in adjustments")
     if params.age_adjust:
@@ -121,3 +130,19 @@ def value(season: int = typer.Option(..., help="目標季（結束年份）")) -
     out = REPORTS_DIR / f"values_{season}.md"
     out.write_text("\n".join(lines) + "\n")
     typer.echo(f"valued {len(values)} players ({int((values['dollars'] >= 1).sum())} at >= $1) → {out}")
+
+
+@app.command("inseason")
+def inseason_cmd(season: int = typer.Option(..., help="目標季（結束年份）"),
+                 as_of: str | None = typer.Option(None, "--as-of", help="YYYY-MM-DD；預設今天（美東）")) -> None:
+    """產生季中快照：剩餘賽季預測與估值，寫入 projection.inseason_projection／inseason_value。"""
+    try:
+        day = datetime.strptime(as_of, "%Y-%m-%d").date() if as_of else today_et()
+    except ValueError:
+        _fail(f"--as-of must be YYYY-MM-DD, got {as_of!r}")
+    with connect() as conn:
+        try:
+            result = inseason.run(conn, season, day, PARAMS_PATH, INSEASON_ADJUSTMENTS_PATH)
+        except (InseasonAdjustmentError, ValueError) as exc:
+            _fail(str(exc))
+    typer.echo(result.message)

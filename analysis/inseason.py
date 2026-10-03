@@ -1,15 +1,20 @@
 """子專案 B：季中每日更新（spec docs/superpowers/specs/2026-10-03-inseason-update-design.md §4）。
 凍結的季前 prior ＋ 本季逐場 → 剩餘賽季的每場預測與剩餘場數。"""
+import json
 from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
+from analysis import data as wh
 from analysis.categories import STAT_COLUMNS
-from analysis.projection import PCT_STATS, RATE_STATS, TARGET_PREFIX, position_group
-from analysis.store import INSEASON_COLUMNS
+from analysis.inseason_adjustments import active_adjustments, load_inseason_adjustments
+from analysis.projection import PCT_STATS, RATE_STATS, TARGET_PREFIX, TRAIN_SEASONS, position_group, primary_positions
+from analysis.store import INSEASON_COLUMNS, params_hash, read_prior, write_snapshot
+from analysis.valuation import check_dollars, value_players, weekly_variance
 
 ET = ZoneInfo("America/New_York")
 SEASON_START_MONTH = 7
@@ -144,3 +149,53 @@ def update_projection(prior: pd.DataFrame, season_games: pd.DataFrame, positions
     out["dd_rate"] = np.where(minutes > 0, dd_rate, 0.0)
     out["games_played"] = gp
     return out.reset_index()[INSEASON_COLUMNS]
+
+
+@dataclass(frozen=True)
+class RunResult:
+    written: bool
+    message: str
+    players: int = 0
+
+
+def load_inseason_params(path: Path) -> InseasonParams | None:
+    raw = json.loads(path.read_text())
+    if "inseason" not in raw:
+        return None
+    block = raw["inseason"]
+    try:
+        return InseasonParams(float(block["lambda"]), float(block["minutes_m0"]),
+                              float(block["minutes_half_life"]), float(block["games_g0"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
+
+
+def run(conn, season: int, as_of: date, params_path: Path, adjustments_path: Path) -> RunResult:
+    """產生 (season, as_of) 的快照（spec §3、§4.4、§7）；不該執行時回傳略過原因。"""
+    schedule = wh.load_schedule(conn)
+    schedule = schedule[schedule["season"] == season]
+    if not in_regular_season(schedule, season, as_of):
+        return RunResult(False, f"skipped: {as_of} is outside the {season} regular season")
+    prior = read_prior(conn, season)
+    if prior.empty:
+        return RunResult(False, f"skipped: season {season} has no player_prior; run nba-analysis project --season {season} before the opener")
+    params = load_inseason_params(params_path)
+    if params is None:
+        return RunResult(False, "skipped: params.json has no inseason block; run nba-analysis backtest-inseason")
+    method = json.loads(params_path.read_text())["valuation"]["method"]
+
+    games, players = wh.load_games(conn), wh.load_players(conn)
+    adjustments = active_adjustments(load_inseason_adjustments(adjustments_path, set(players["player_id"])), season, as_of)
+    history = games[pd.to_datetime(games["game_date"]) < pd.Timestamp(as_of)]
+    proj = update_projection(prior, history[history["season"] == season], primary_positions(history), schedule,
+                             players.set_index("player_id")["current_team_id"], as_of, params, adjustments)
+    pool = set(players.loc[players["on_current_roster"].astype(bool), "player_id"]) | set(adjustments.index)
+    proj = proj[proj["player_id"].isin(pool)].reset_index(drop=True)
+
+    player_weeks = wh.load_player_weeks(conn)
+    window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
+    tau2 = weekly_variance(window) if method == "g" else None
+    values = value_players(proj, remaining_weeks(wh.load_fantasy_weeks(conn), season, as_of), method, tau2)
+    check_dollars(values)
+    write_snapshot(conn, season, as_of, proj, values, params_hash(params_path, adjustments_path))
+    return RunResult(True, f"wrote {len(proj)} players for season {season} as of {as_of}", len(proj))

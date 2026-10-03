@@ -52,18 +52,21 @@ venv/bin/pytest
 
 測試使用同一個容器裡的 `nba_test` database，第一次執行時會自動建立。
 
-## 分析引擎：季前初始分數
+## 分析引擎：季前初始分數與季中更新
 
-設計文件：`docs/superpowers/specs/2026-10-03-preseason-valuation-design.md`
+設計文件：`docs/superpowers/specs/2026-10-03-preseason-valuation-design.md`、`docs/superpowers/specs/2026-10-03-inseason-update-design.md`
 
 | 指令 | 作用 |
 |---|---|
 | `venv/bin/nba-analysis backtest` | 跑兩層回測，寫 `docs/backtests/` 報告與 `projections/params.json`（兩者都 commit） |
 | `venv/bin/nba-analysis review-list --season 2027` | 列出需要人工檢查上場時間的球員（換隊、新秀、出賽過少） |
-| `venv/bin/nba-analysis project --season 2027` | 用 `params.json` ＋ `projections/adjustments.csv` 算預測 |
+| `venv/bin/nba-analysis project --season 2027` | 用 `params.json` ＋ `projections/adjustments.csv` 算預測，並寫入凍結的季前 prior（開季後需 `--force-prior` 才會覆寫） |
 | `venv/bin/nba-analysis value --season 2027` | 算分數、排名、拍賣金額，排名表輸出到 `reports/values_2027.md` |
+| `venv/bin/nba-analysis inseason --season 2027 [--as-of YYYY-MM-DD]` | 產生當日（或指定日）季中快照：剩餘賽季預測與估值。`nba update` 會自動執行 |
 
 人工調整只能改上場時間與出賽場數，寫在 `projections/adjustments.csv`。每一列都要填 `reason` 與 `source`。
+
+季中調整寫在 `projections/inseason_adjustments.csv`：`from_date` 起生效；傷兵填 `return_date`（復出日前的賽程不計入剩餘場數），角色改變填 `minutes`。每列都要填 `reason` 與 `source`。同一球員以生效日最新的一列為準。
 
 正式預測（`project`）只包含目前在任一球隊名單上、或列在該季調整檔裡的球員；回測則使用訓練窗口內的所有球員。
 

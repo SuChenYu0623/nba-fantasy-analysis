@@ -1,0 +1,97 @@
+import json
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from analysis import inseason as ins
+from analysis.projection import PRIOR_COLUMNS, PRIOR_KEYS, TARGET_GROUPS, TARGET_PREFIX
+from analysis.store import write_prior
+from tests.analysis_support import frame
+from tests.support import truncate_projection
+
+OPEN = date(2026, 10, 20)
+N = 160
+IDS = [f"{i:03d}" for i in range(N)]
+BLOCK = {"lambda": 0.5, "minutes_m0": 5.0, "minutes_half_life": 10.0, "games_g0": 20.0, "report": "r.md"}
+
+
+def _prior() -> pd.DataFrame:
+    rows = [{"player_id": TARGET_PREFIX + g, "key": k, "value": 0.2, "strength": 50.0} for g in TARGET_GROUPS for k in PRIOR_KEYS]
+    rows += [{"player_id": TARGET_PREFIX + g, "key": "avail", "value": 0.7, "strength": np.nan} for g in TARGET_GROUPS]
+    for i, pid in enumerate(IDS):
+        rows += [{"player_id": pid, "key": k, "value": 0.3 + i * 0.001, "strength": 100.0} for k in PRIOR_KEYS]
+        rows += [{"player_id": pid, "key": "minutes", "value": 20.0 + i * 0.05, "strength": np.nan},
+                 {"player_id": pid, "key": "avail", "value": 0.8, "strength": np.nan}]
+    return pd.DataFrame(rows, columns=PRIOR_COLUMNS)
+
+
+@pytest.fixture
+def env(conn, tmp_path, monkeypatch):
+    truncate_projection(conn)
+    sched = pd.DataFrame([{"season": 2027, "game_date": OPEN + timedelta(days=i), "team_id": "1"} for i in range(60)])
+    weeks = pd.DataFrame([{"season": 2027, "week_num": w + 1, "start_date": OPEN + timedelta(days=7 * w),
+                           "end_date": OPEN + timedelta(days=7 * w + 6)} for w in range(9)])
+    players = pd.DataFrame({"player_id": IDS, "display_name": IDS, "current_team_id": "1", "position": "G",
+                            "on_current_roster": [True] * (N - 1) + [False]})
+    monkeypatch.setattr(ins.wh, "load_schedule", lambda c: sched)
+    monkeypatch.setattr(ins.wh, "load_fantasy_weeks", lambda c: weeks)
+    monkeypatch.setattr(ins.wh, "load_games", lambda c: frame([]))
+    monkeypatch.setattr(ins.wh, "load_players", lambda c: players)
+    monkeypatch.setattr(ins.wh, "load_player_weeks", lambda c: pd.DataFrame(columns=["season"]))
+    params = tmp_path / "params.json"
+    params.write_text(json.dumps({"projection": {}, "valuation": {"method": "z"}, "inseason": BLOCK}))
+    return conn, params, tmp_path / "inseason_adjustments.csv"
+
+
+def test_skips_outside_regular_season(env):
+    conn, params, adj = env
+    result = ins.run(conn, 2027, OPEN - timedelta(days=1), params, adj)
+    assert not result.written and "outside the 2027 regular season" in result.message
+
+
+def test_skips_without_prior(env):
+    conn, params, adj = env
+    result = ins.run(conn, 2027, OPEN, params, adj)
+    assert not result.written and "nba-analysis project --season 2027" in result.message
+
+
+def test_skips_without_inseason_params(env):
+    conn, params, adj = env
+    write_prior(conn, 2027, _prior(), "h")
+    params.write_text(json.dumps({"projection": {}, "valuation": {"method": "z"}}))
+    result = ins.run(conn, 2027, OPEN, params, adj)
+    assert not result.written and "backtest-inseason" in result.message
+
+
+def test_writes_snapshot_for_roster_pool_and_overwrites_same_day(env):
+    conn, params, adj = env
+    write_prior(conn, 2027, _prior(), "h")
+    first = ins.run(conn, 2027, OPEN + timedelta(days=3), params, adj)
+    ins.run(conn, 2027, OPEN + timedelta(days=3), params, adj)
+    assert first.written and first.players == N - 1
+    count = conn.execute("SELECT count(*) FROM projection.inseason_projection WHERE as_of = %s", (OPEN + timedelta(days=3),)).fetchone()
+    assert count == (N - 1,)
+    assert conn.execute("SELECT count(*), sum(dollars) FROM projection.inseason_value").fetchone() == (N - 1, pytest.approx(2400))
+
+
+def test_adjusted_off_roster_player_joins_pool(env):
+    conn, params, adj = env
+    write_prior(conn, 2027, _prior(), "h")
+    adj.write_text("season,player_id,from_date,return_date,minutes,reason,source\n2027,159,2026-10-21,,25,signed,news\n")
+    result = ins.run(conn, 2027, OPEN + timedelta(days=3), params, adj)
+    assert result.players == N
+    row = conn.execute("SELECT minutes, adjusted FROM projection.inseason_projection WHERE player_id = '159'").fetchone()
+    assert row == (25.0, True)
+
+
+def test_load_inseason_params(tmp_path):
+    path = tmp_path / "params.json"
+    path.write_text(json.dumps({"inseason": BLOCK}))
+    assert ins.load_inseason_params(path) == ins.InseasonParams(0.5, 5.0, 10.0, 20.0)
+    path.write_text(json.dumps({"projection": {}}))
+    assert ins.load_inseason_params(path) is None
+    path.write_text(json.dumps({"inseason": {"lambda": 1}}))
+    with pytest.raises(ValueError, match="params.json is invalid"):
+        ins.load_inseason_params(path)
