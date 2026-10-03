@@ -63,3 +63,27 @@ def test_missing_files_and_columns(tmp_path):
     league.write_text("{}")
     with pytest.raises(LeagueError, match="league.json is invalid"):
         load_league(rosters, league, KNOWN)
+
+
+def test_utf8_bom_is_accepted(tmp_path):
+    rosters, league = write(tmp_path, rows())
+    rosters.write_bytes(b"\xef\xbb\xbf" + (HEADER + rows()).encode("utf-8"))
+    assert load_league(rosters, league, KNOWN).my_team == "T0"
+
+
+def test_empty_and_non_utf8_csv_raise_league_error(tmp_path):
+    rosters, league = write(tmp_path, rows())
+    rosters.write_text("")
+    with pytest.raises(LeagueError, match="is empty"):
+        load_league(rosters, league, KNOWN)
+    rosters.write_bytes((HEADER + "T0,00,\u738b,PG,PG\n").encode("cp950"))
+    with pytest.raises(LeagueError, match="UTF-8"):
+        load_league(rosters, league, KNOWN)
+
+
+def test_my_team_must_be_a_string(tmp_path):
+    rosters, league = write(tmp_path, rows())
+    for bad in ('{"my_team": 3}', '{"my_team": ""}', '{"my_team": null}'):
+        league.write_text(bad)
+        with pytest.raises(LeagueError, match="my_team must be a string"):
+            load_league(rosters, league, KNOWN)

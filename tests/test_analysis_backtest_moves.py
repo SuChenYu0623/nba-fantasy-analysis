@@ -3,7 +3,6 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from analysis import backtest_moves as bm
 from analysis.categories import CATEGORIES, STAT_COLUMNS
@@ -145,3 +144,43 @@ def test_run_backtest_moves_k_one_when_model_is_calibrated(monkeypatch, tmp_path
     summary, passed, _ = bm.run_backtest_moves(None, tmp_path / "docs" / "backtests", params, date(2026, 10, 4),
                                                (2025, 2026), leagues=1)
     assert passed and summary["variance_scale"] == 1.0
+
+
+def _three_team_league(monkeypatch, *, dominant_pts=None, idle_week=None):
+    """3 隊 × 2 人、3 週；回傳 (weekly, season_weeks, ranked, 每隊球員)。dominant_pts：隊 0 的 pts 週量與實際週總量放大。"""
+    monkeypatch.setattr(bm, "TEAMS", 3)
+    monkeypatch.setattr(bm, "ROSTER_SIZE", 2)
+    weekly, weeks = _weekly_and_weeks(n_players=6, weeks=3)
+    ranked = list(weekly.index)
+    picks = np.random.default_rng(7).choice(np.asarray(ranked), 6, replace=False).reshape(3, 2)
+    team0 = set(picks[0])
+    if dominant_pts:
+        weekly.loc[list(team0), "pts"] = dominant_pts
+        weeks.loc[weeks["player_id"].isin(team0), "pts"] = dominant_pts * 10
+    if idle_week:
+        weeks.loc[weeks["player_id"].isin(team0) & (weeks["week_num"] == idle_week), "games_played"] = 0
+    return weekly, weeks, ranked
+
+
+def test_simulate_league_orientation_dominant_team_is_positive_and_wins(monkeypatch):
+    weekly, weeks, ranked = _three_team_league(monkeypatch, dominant_pts=50.0)
+    z, actual = bm.simulate_league(weekly, dict.fromkeys(CATEGORIES, 1.0), ranked, weeks, np.random.default_rng(7))
+    c = len(CATEGORIES)
+    z, actual = z.reshape(-1, c), actual.reshape(-1, c)
+    pts = list(CATEGORIES).index("pts")
+    pair_idx = np.tile(np.arange(3), 3)  # 每週 3 對：(0,1) (0,2) (1,2)
+    with_team0 = pair_idx < 2
+    assert (z[with_team0, pts] > 0).all() and (actual[with_team0, pts] == 1.0).all()
+
+
+def test_simulate_league_excludes_weeks_where_a_team_did_not_play(monkeypatch):
+    weekly, weeks, ranked = _three_team_league(monkeypatch, idle_week=2)
+    z, actual = bm.simulate_league(weekly, dict.fromkeys(CATEGORIES, 1.0), ranked, weeks, np.random.default_rng(7))
+    # 3 週 × 3 對 = 9，第 2 週涉及隊 0 的 2 對被排除
+    assert z.shape == actual.shape == (7 * len(CATEGORIES),)
+
+
+def test_best_k_tie_takes_smaller_k():
+    z = np.zeros(10)
+    actual = np.full(10, 0.5)
+    assert bm._best_k(z, actual) == min(bm.K_GRID)

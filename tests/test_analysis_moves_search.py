@@ -95,7 +95,7 @@ def test_one_for_one_hand_delta_and_opponent_updated():
 
 
 def test_two_for_one_fills_with_best_free_agent():
-    s = state({"a1": flat(1), "a2": flat(1), "b1": flat(3), "b2": flat(0), "f_best": flat(2), "f_ok": flat(1)},
+    s = state({"a1": flat(0), "a2": flat(0), "b1": flat(3), "b2": flat(0), "f_best": flat(2), "f_ok": flat(1)},
               {"A": ["a1", "a2"], "B": ["b1", "b2"]}, ["f_best", "f_ok"])
     out = moves.trades(s)
     two = out[out["give"].map(len) == 2]
@@ -103,7 +103,7 @@ def test_two_for_one_fills_with_best_free_agent():
 
 
 def test_two_for_one_without_free_agents():
-    s = state({"a1": flat(0), "a2": flat(0), "b1": flat(5), "b2": flat(0)}, {"A": ["a1", "a2"], "B": ["b1", "b2"]}, [])
+    s = state({"a1": flat(-1), "a2": flat(-3), "b1": flat(5), "b2": flat(0)}, {"A": ["a1", "a2"], "B": ["b1", "b2"]}, [])
     two = moves.trades(s)
     two = two[two["give"].map(len) == 2]
     assert not two.empty and two["fill"].isna().all()
@@ -113,8 +113,8 @@ def test_one_for_two_drops_least_costly_player():
     s = state({"a1": flat(1), "a2": flat(3), "a3": flat(-2), "b1": flat(2), "b2": flat(2), "b3": flat(0)},
               {"A": ["a1", "a2", "a3"], "B": ["b1", "b2", "b3"]}, [])
     out = moves.trades(s)
-    row = out[(out["give"] == ("a1",)) & (out["get"] == ("b1", "b2"))].iloc[0]
-    assert row["drop"] == "a3"
+    row = out[out["get"] == ("b1", "b2")].iloc[0]  # 每個（對象, 收到）只留最佳一筆：給出 a3（負貢獻）
+    assert row["give"] == ("a3",) and row["drop"] == "a1"
 
 
 def test_il_players_are_not_traded():
@@ -144,3 +144,28 @@ def test_only_positive_deltas_sorted():
     s2 = state({"a1": flat(0), "a2": flat(1), "b1": flat(4), "b2": flat(2)}, {"A": ["a1", "a2"], "B": ["b1", "b2"]}, [])
     out = moves.trades(s2)
     assert (out["delta"] > 0).all() and out["delta"].is_monotonic_decreasing
+
+
+def test_trades_keep_best_row_per_team_and_get():
+    # a1、a2 任一個換 b1 都讓我隊變好；只留 ΔE 較大者（給出 a1，a2 較強）
+    s = state({"a1": flat(0), "a2": flat(1), "a3": flat(1), "b1": flat(4), "b2": flat(2)},
+              {"A": ["a1", "a2", "a3"], "B": ["b1", "b2"]}, [])
+    out = moves.trades(s, top=1000)
+    assert not out.duplicated(["team", "get"]).any()
+    row = out[out["get"] == ("b1",)]
+    assert len(row) == 1 and row.iloc[0]["give"] == ("a1",)
+
+
+def test_trades_max_dollar_gain_filters():
+    s = state({"a1": flat(0), "a2": flat(0), "b1": flat(4), "b2": flat(3)}, {"A": ["a1", "a2"], "B": ["b1", "b2"]}, [],
+              {"a1": 10.0, "a2": 10.0, "b1": 30.0, "b2": 12.0})
+    full = moves.trades(s, top=1000)
+    near = moves.trades(s, top=1000, max_dollar_gain=5.0)
+    assert (full["dollar_diff"] > 5.0).any() and not near.empty
+    assert (near["dollar_diff"] <= 5.0).all() and set(near["get"]) == {("b2",)}
+
+
+def test_labels_show_dash_when_no_category_improved_or_worsened():
+    cats = np.array([[0.6] * C, [0.4] * C])
+    gain, loss = moves._labels(cats, pd.Series([0.5] * C, index=list(CATEGORIES)))
+    assert gain == [CATEGORIES[0], "—"] and loss == ["—", CATEGORIES[0]]

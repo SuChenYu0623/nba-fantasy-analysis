@@ -44,3 +44,10 @@ def test_expected_wins_hand_example():
     probs[0, 0, :2] = [0.8, 0.6]
     probs[0, 1, :2] = [0.4, 0.2]
     assert expected_wins(probs).tolist() == pytest.approx([(1.4 + 0.6) / 2])
+
+
+def test_team_amounts_returns_categories_order_with_shuffled_and_extra_columns():
+    cols = list(CATEGORIES)
+    x = pd.DataFrame([list(range(C)) + [99.0]], index=["a"], columns=cols + ["extra"])
+    shuffled = x[["extra"] + cols[::-1]]
+    assert team_amounts(shuffled, ["a"]).tolist() == [float(i) for i in range(C)]

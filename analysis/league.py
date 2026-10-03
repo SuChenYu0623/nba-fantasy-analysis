@@ -28,7 +28,12 @@ class League:
 def load_league(rosters_path: Path, league_path: Path, known_players: set[str]) -> League:
     if not rosters_path.exists():
         raise LeagueError(f"{rosters_path} 不存在")
-    df = pd.read_csv(rosters_path, dtype=str, keep_default_na=False)
+    try:
+        df = pd.read_csv(rosters_path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    except pd.errors.EmptyDataError as exc:
+        raise LeagueError(f"{rosters_path.name} is empty") from exc
+    except UnicodeDecodeError as exc:
+        raise LeagueError(f"{rosters_path.name} must be UTF-8 encoded") from exc
     missing = [c for c in ROSTER_COLUMNS if c not in df.columns]
     if missing:
         raise LeagueError(f"{rosters_path}: missing columns {missing}")
@@ -57,6 +62,8 @@ def load_league(rosters_path: Path, league_path: Path, known_players: set[str]) 
         my_team = json.loads(league_path.read_text())["my_team"]
     except (KeyError, TypeError, json.JSONDecodeError) as exc:
         raise LeagueError(f"{league_path.name} is invalid: {type(exc).__name__}: {exc}") from exc
+    if not isinstance(my_team, str) or not my_team.strip():
+        raise LeagueError(f"{league_path.name} is invalid: my_team must be a string")
     if my_team not in teams:
         raise LeagueError(f"my_team {my_team!r} is not a team in {rosters_path.name}")
     return League(my_team, df[ROSTER_COLUMNS].reset_index(drop=True))

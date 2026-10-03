@@ -1,4 +1,5 @@
 import json
+import math
 import subprocess
 from datetime import date, datetime
 from pathlib import Path
@@ -51,9 +52,12 @@ def load_variance_scale(path: Path) -> float:
     if "moves" not in raw:
         raise ValueError("params.json 沒有 moves 區塊，請先執行 nba-analysis backtest-moves")
     try:
-        return float(raw["moves"]["variance_scale"])
+        scale = float(raw["moves"]["variance_scale"])
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("params.json is invalid: moves.variance_scale must be a positive number")
+    return scale
 
 
 def _fail(message: str) -> None:
@@ -196,8 +200,11 @@ def inseason_cmd(season: int = typer.Option(..., help="目標季（結束年份�
 
 
 def _rosters_dirty() -> bool:
-    out = subprocess.run(["git", "status", "--porcelain", "--", str(ROSTERS_PATH), str(LEAGUE_PATH)],
-                         cwd=ROOT, capture_output=True, text=True)
+    try:
+        out = subprocess.run(["git", "status", "--porcelain", "--", str(ROSTERS_PATH), str(LEAGUE_PATH)],
+                             cwd=ROOT, capture_output=True, text=True)
+    except OSError:
+        return False
     return bool(out.stdout.strip())
 
 
@@ -219,7 +226,8 @@ def moves_cmd(season: int = typer.Option(..., help="目標季（結束年份）"
     base_e, base_cats = moves.current(state)
     names = players.set_index("player_id")["display_name"]
     run_date = today_et()
-    text = moves.render_report(state, base_e, base_cats, moves.waiver(state), moves.trades(state), names, run_date, _rosters_dirty())
+    text = moves.render_report(state, base_e, base_cats, moves.waiver(state), moves.trades(state),
+                               moves.trades(state, max_dollar_gain=moves.NEAR_EVEN_MAX), names, run_date, _rosters_dirty())
     REPORTS_DIR.mkdir(exist_ok=True)
     out = REPORTS_DIR / f"moves_{run_date}.md"
     out.write_text(text)

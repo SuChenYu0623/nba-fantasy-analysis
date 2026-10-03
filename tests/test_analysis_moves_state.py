@@ -41,7 +41,7 @@ def test_build_state_weekly_amounts_free_agents_and_missing():
     assert state.x.loc["b1", "tov"] == pytest.approx(-1.0 * 82 / 41)
     assert state.teams == {"A": ["a1", "ghost"], "B": ["b1"]}
     assert state.free_agents == ["f1"]
-    assert state.missing == ["ghost"]
+    assert state.missing == [("ghost", "A")]
     assert state.dollars["f2"] == 0.0 and state.dollars["a1"] == 30.0
     assert state.tau2.tolist() == [1.0] * len(CATEGORIES) and state.me == "A" and state.source == "src"
 
@@ -49,7 +49,7 @@ def test_build_state_weekly_amounts_free_agents_and_missing():
 def test_rostered_player_without_projection_is_zero_and_listed():
     league = league_of({"A": [("a1", "PG"), ("ghost", "BN")], "B": [("b1", "PG")]})
     state = moves.build_state(proj_rows(["a1", "b1"]), pd.Series(dtype=float), 41, league, set(), TAU2, 1.0, "src")
-    assert state.missing == ["ghost"]
+    assert state.missing == [("ghost", "A")]
     assert "ghost" not in state.x.index
 
 

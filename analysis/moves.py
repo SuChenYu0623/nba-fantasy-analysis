@@ -26,7 +26,7 @@ class LeagueState:
     tau2: np.ndarray
     variance_scale: float
     source: str
-    missing: list[str]
+    missing: list[tuple[str, str]]
 
 
 def build_state(proj: pd.DataFrame, dollars: pd.Series, weeks: int, league: League, on_roster: set[str],
@@ -37,6 +37,7 @@ def build_state(proj: pd.DataFrame, dollars: pd.Series, weeks: int, league: Leag
     pool = [p for ids in teams.values() for p in ids if p in weekly.index]
     x = contributions(weekly, pool)[list(CATEGORIES)]
     rostered = set(league.rosters["player_id"])
+    no_projection = league.rosters[~league.rosters["player_id"].isin(weekly.index)].sort_values("player_id")
     return LeagueState(
         x=x,
         dollars=dollars.reindex(x.index).fillna(0.0),
@@ -46,7 +47,7 @@ def build_state(proj: pd.DataFrame, dollars: pd.Series, weeks: int, league: Leag
         tau2=np.array([tau2[c] for c in CATEGORIES], dtype=float) * variance_scale,
         variance_scale=variance_scale,
         source=source,
-        missing=sorted(rostered - set(weekly.index)),
+        missing=list(zip(no_projection["player_id"], no_projection["team"])),
     )
 
 
@@ -99,7 +100,11 @@ def current(state: LeagueState) -> tuple[float, pd.Series]:
 
 def _labels(cats: np.ndarray, base: pd.Series) -> tuple[list[str], list[str]]:
     change = cats - base.to_numpy()
-    return [CATEGORIES[i] for i in change.argmax(axis=1)], [CATEGORIES[i] for i in change.argmin(axis=1)]
+    top, bottom = change.argmax(axis=1), change.argmin(axis=1)
+    rows = np.arange(len(change))
+    gain = [CATEGORIES[i] if change[r, i] > 0 else "—" for r, i in zip(rows, top)]
+    loss = [CATEGORIES[i] if change[r, i] < 0 else "—" for r, i in zip(rows, bottom)]
+    return gain, loss
 
 
 def waiver(state: LeagueState, top: int = WAIVER_TOP) -> pd.DataFrame:
@@ -125,6 +130,7 @@ def waiver(state: LeagueState, top: int = WAIVER_TOP) -> pd.DataFrame:
 
 
 TRADE_TOP = 30
+NEAR_EVEN_MAX = 5.0
 TRADE_COLUMNS = ["team", "give", "get", "fill", "drop", "delta", "gain_cat", "loss_cat", "dollar_diff"]
 
 
@@ -153,8 +159,9 @@ def _candidates(mine: list[str], theirs: list[str], fill: str | None) -> list[di
     return out
 
 
-def trades(state: LeagueState, top: int = TRADE_TOP) -> pd.DataFrame:
-    """對每個對手列舉 1 換 1、2 換 1、1 換 2，依我隊 ΔE 排序（spec §5.2）。對手陣容同步更新、不補不丟。"""
+def trades(state: LeagueState, top: int = TRADE_TOP, max_dollar_gain: float | None = None) -> pd.DataFrame:
+    """對每個對手列舉 1 換 1、2 換 1、1 換 2，依我隊 ΔE 排序（spec §5.2）。對手陣容同步更新、不補不丟。
+    每個（對象, 收到）只留 ΔE 最大的一筆；max_dollar_gain 不為 None 時只留金額差（收到 − 給出）不超過它的交易。"""
     names, opp_mu, opp_n = _opponents(state)
     mine = state.teams[state.me]
     base_e, base_cats = current(state)
@@ -187,10 +194,12 @@ def trades(state: LeagueState, top: int = TRADE_TOP) -> pd.DataFrame:
     if not frames:
         return pd.DataFrame(columns=TRADE_COLUMNS)
     out = pd.concat(frames, ignore_index=True)
-    out = out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort").head(top).copy()
+    out = out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort").drop_duplicates(["team", "get"]).copy()
     out["dollar_diff"] = [state.dollars.reindex(list(g)).fillna(0.0).sum() - state.dollars.reindex(list(v)).fillna(0.0).sum()
                           for g, v in zip(out["get"], out["give"])]
-    out = out[TRADE_COLUMNS].reset_index(drop=True)
+    if max_dollar_gain is not None:
+        out = out[out["dollar_diff"] <= max_dollar_gain]
+    out = out.head(top)[TRADE_COLUMNS].reset_index(drop=True)
     for col in ("fill", "drop"):
         out[col] = out[col].astype(object).where(out[col].notna(), None)
     return out
@@ -201,7 +210,7 @@ def _names(ids, names: pd.Series) -> str:
 
 
 def render_report(state: LeagueState, base_e: float, base_cats: pd.Series, waiver_df: pd.DataFrame,
-                  trades_df: pd.DataFrame, names: pd.Series, run_date: date, rosters_dirty: bool) -> str:
+                  trades_df: pd.DataFrame, near_even_df: pd.DataFrame, names: pd.Series, run_date: date, rosters_dirty: bool) -> str:
     """報告（spec §5.3）。"""
     lines = [f"# {run_date} Waiver 與交易建議", "", f"- 資料來源：{state.source}", f"- 我隊：{state.me}",
              f"- 波動倍數 k：{state.variance_scale}"]
@@ -213,11 +222,12 @@ def render_report(state: LeagueState, base_e: float, base_cats: pd.Series, waive
     lines += ["", "## Waiver 建議", "", "| 撿 | 丟 | ΔE | 改善最多 | 變差最多 |", "|---|---|---|---|---|"]
     lines += [f"| {_names([r.add], names)} | {_names([r.drop], names)} | {r.delta:+.3f} | {r.gain_cat} | {r.loss_cat} |"
               for r in waiver_df.itertuples(index=False)] or ["| （沒有能提升的 waiver） | | | | |"]
-    lines += ["", "## 交易建議", "", "| 對象 | 給出 | 收到 | 補入 | 丟掉 | ΔE | 改善最多 | 變差最多 | 金額差 |",
-              "|---|---|---|---|---|---|---|---|---|"]
-    lines += [f"| {r.team} | {_names(r.give, names)} | {_names(r.get, names)} | {_names([r.fill], names) or '—'} | "
-              f"{_names([r.drop], names) or '—'} | {r.delta:+.3f} | {r.gain_cat} | {r.loss_cat} | {r.dollar_diff:+.1f} |"
-              for r in trades_df.itertuples(index=False)] or ["| （沒有能提升的交易） | | | | | | | | |"]
+    for title, df in (("交易建議", trades_df), (f"接近等值的交易（金額差 ≤ +${NEAR_EVEN_MAX:.0f}）", near_even_df)):
+        lines += ["", f"## {title}", "", "| 對象 | 給出 | 收到 | 補入 | 丟掉 | ΔE | 改善最多 | 變差最多 | 金額差 |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        lines += [f"| {r.team} | {_names(r.give, names)} | {_names(r.get, names)} | {_names([r.fill], names) or '—'} | "
+                  f"{_names([r.drop], names) or '—'} | {r.delta:+.3f} | {r.gain_cat} | {r.loss_cat} | {r.dollar_diff:+.1f} |"
+                  for r in df.itertuples(index=False)] or ["| （沒有能提升的交易） | | | | | | | | |"]
     lines += ["", "## 名單上找不到預測的球員", ""]
-    lines += [f"- {_names([p], names)}（{p}）" for p in state.missing] or ["- （無）"]
+    lines += [f"- {_names([p], names)}（{team}，{p}）" for p, team in state.missing] or ["- （無）"]
     return "\n".join(lines) + "\n"
