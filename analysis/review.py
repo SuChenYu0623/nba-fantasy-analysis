@@ -30,3 +30,10 @@ def missing_bios(proj: pd.DataFrame, bios: pd.DataFrame, players: pd.DataFrame) 
     names = players.set_index("player_id")["display_name"]
     ids = [pid for pid in proj["player_id"] if pid not in known]
     return pd.DataFrame({"player_id": ids, "display_name": [names.get(pid, "") for pid in ids]})
+
+
+def current_players(proj: pd.DataFrame, players: pd.DataFrame, adjustments: pd.DataFrame, season: int) -> pd.DataFrame:
+    """正式預測只保留目前在名單上、或在該季調整檔裡的球員（spec §4.3）。回測不經過這裡。"""
+    keep = set(players.loc[players["on_current_roster"].astype(bool), "player_id"])
+    keep |= set(adjustments.loc[adjustments["season"] == season, "player_id"])
+    return proj[proj["player_id"].isin(keep)].reset_index(drop=True)

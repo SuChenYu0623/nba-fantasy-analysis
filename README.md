@@ -65,6 +65,8 @@ venv/bin/pytest
 
 人工調整只能改上場時間與出賽場數，寫在 `projections/adjustments.csv`。每一列都要填 `reason` 與 `source`。
 
+正式預測（`project`）只包含目前在任一球隊名單上、或列在該季調整檔裡的球員；回測則使用訓練窗口內的所有球員。
+
 ## 交叉驗證
 
 ```bash

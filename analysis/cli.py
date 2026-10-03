@@ -9,7 +9,7 @@ from analysis.adjustments import AdjustmentError, load_adjustments
 from analysis.backtest import SEEDS, run_backtest
 from analysis.db import connect
 from analysis.projection import TRAIN_SEASONS, ProjectionParams, project
-from analysis.review import missing_bios, review_list
+from analysis.review import current_players, missing_bios, review_list
 from analysis.store import params_hash, read_projection, write_projection, write_values
 from analysis.valuation import check_dollars, value_players, weekly_variance
 
@@ -74,9 +74,11 @@ def project_cmd(season: int = typer.Option(..., help="目標季（結束年份�
             _fail(str(exc))
         openers, bios = wh.load_openers(conn), wh.load_bios(conn)
         _require_season(openers, season, "regular-season schedule")
-        proj = project(games, bios, openers[season], season, params, adjustments)
+        everyone = project(games, bios, openers[season], season, params, adjustments)
+        proj = current_players(everyone, players, adjustments, season)
         write_projection(conn, season, proj, params_hash(PARAMS_PATH, ADJUSTMENTS_PATH))
     typer.echo(f"projected {len(proj)} players for season {season} ({int(proj['adjusted'].sum())} adjusted)")
+    typer.echo(f"excluded {len(everyone) - len(proj)} players not on a current roster or in adjustments")
     if params.age_adjust:
         missing = missing_bios(proj, bios, players)
         if len(missing):

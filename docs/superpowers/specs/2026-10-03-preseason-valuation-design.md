@@ -166,6 +166,7 @@ r = (n · r_raw + k_c · μ) / (n + k_c)
 
 - 調整只作用在上場時間與出賽場數，效率永遠由數據決定。
 - **回測不使用調整檔**（歷史季別沒有當時的人工判斷），確保回測只衡量數據模型本身。
+- **正式預測的球員範圍**：`nba-analysis project` 只保留目前在任一球隊名單上（`mart.dim_player.on_current_roster`）、或列在該季調整檔裡的球員，其餘（已離開 NBA、目前沒有合約者）不寫入預測、不估價，並印出排除人數。回測不做這個篩選，使用訓練窗口內的所有球員。
 
 **檢查清單**：`nba-analysis review-list --season N` 列出以下球員，供人工判斷是否需要調整：
 
@@ -333,7 +334,7 @@ docs/backtests/               # 回測報告（commit）
 | `nba fetch-bios` | 補抓缺出生日期的球員（倉儲側，§3.3） |
 | `nba-analysis backtest` | 第 1 層 64 組 ＋ 第 2 層模擬；寫 `docs/backtests/YYYY-MM-DD-backtest.md` 與 `projections/params.json` |
 | `nba-analysis review-list --season N` | 列出需要人工檢查上場時間的球員 |
-| `nba-analysis project --season N` | 用 `params.json` ＋ `adjustments.csv` 算預測，寫 `player_projection` |
+| `nba-analysis project --season N` | 用 `params.json` ＋ `adjustments.csv` 算預測，寫 `player_projection`；只包含目前在名單上或在該季調整檔裡的球員（§4.3；回測使用訓練窗口內所有球員） |
 | `nba-analysis value --season N` | 算分數、排名、金額，寫 `player_value`，並輸出排名表到 `reports/values_{N}.md`（gitignore） |
 
 ### 6.4 回測報告內容
