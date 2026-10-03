@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from analysis.league import LeagueError, load_league
+from analysis.league import LeagueError, load_league, write_roster
+from tests.support import truncate_projection
 
 HEADER = "team,player_id,name,yahoo_positions,slot\n"
 KNOWN = {f"{t}{i}" for t in range(12) for i in range(3)}
@@ -85,3 +86,22 @@ def test_my_team_must_be_a_string(tmp_path):
         league.write_text(bad)
         with pytest.raises(LeagueError, match="my_team must be a string"):
             load_league(rosters, league, KNOWN)
+
+
+def test_active_keeps_team_with_only_il_players(tmp_path):
+    body = rows(11) + "T11,110,Player 110,PG,IL\nT11,111,Player 111,C,IL\n"
+    active = load_league(*write(tmp_path, body), KNOWN).active()
+    assert len(active) == 12 and active["T11"] == [] and list(active)[:2] == ["T0", "T1"]
+
+
+def test_write_roster_replaces_whole_table(conn, tmp_path):
+    truncate_projection(conn)
+    write_roster(conn, load_league(*write(tmp_path, rows()), KNOWN))
+    body = rows().replace("T0,02,Player 02,SF,IL\n", "").replace("T1,11,Player 11,C,BN", "T1,11,Player 11,C,IL")
+    write_roster(conn, load_league(*write(tmp_path, body, my_team="T1"), KNOWN))
+    db = conn.execute("SELECT team, player_id, name, yahoo_positions, slot, is_mine, roster_order FROM league.roster ORDER BY roster_order").fetchall()
+    assert len(db) == 35 and "02" not in {r[1] for r in db}
+    assert db[:4] == [("T0", "00", "Player 00", "PG", "PG", False, 1), ("T0", "01", "Player 01", "C", "BN", False, 2),
+                      ("T1", "10", "Player 10", "PG", "PG", True, 3), ("T1", "11", "Player 11", "C", "IL", True, 4)]
+    assert {r[0] for r in db if r[5]} == {"T1"} and [r[6] for r in db] == list(range(1, 36))
+    assert conn.execute("SELECT count(DISTINCT updated_at) FROM league.roster").fetchone() == (1,)

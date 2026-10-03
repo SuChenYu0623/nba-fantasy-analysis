@@ -20,9 +20,9 @@ class League:
     rosters: pd.DataFrame
 
     def active(self) -> dict[str, list[str]]:
-        """每隊非 IL 球員（spec §4 的陣容 R），依 CSV 順序。"""
-        active = self.rosters[self.rosters["slot"] != "IL"]
-        return {team: list(group["player_id"]) for team, group in active.groupby("team", sort=False)}
+        """每隊非 IL 球員（spec §4 的陣容 R），依 CSV 順序；12 隊都列出，全隊在 IL 的隊為空清單。"""
+        return {team: list(group.loc[group["slot"] != "IL", "player_id"])
+                for team, group in self.rosters.groupby("team", sort=False)}
 
 
 def load_league(rosters_path: Path, league_path: Path, known_players: set[str]) -> League:
@@ -63,3 +63,16 @@ def load_league(rosters_path: Path, league_path: Path, known_players: set[str]) 
     if my_team not in teams:
         raise LeagueError(f"my_team {my_team!r} is not a team in {rosters_path.name}")
     return League(my_team, df[ROSTER_COLUMNS].reset_index(drop=True))
+
+
+def write_roster(conn, league: League) -> None:
+    """整表覆寫 league.roster 成名單檔現況（teams spec §3.1）；roster_order 為名單檔順序（從 1 起），updated_at 為 transaction 時間。"""
+    with conn.transaction():
+        conn.execute("DELETE FROM league.roster")
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO league.roster (team, player_id, name, yahoo_positions, slot, is_mine, roster_order) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                [(r.team, r.player_id, r.name, r.yahoo_positions, r.slot, r.team == league.my_team, i)
+                 for i, r in enumerate(league.rosters.itertuples(index=False), start=1)],
+            )

@@ -120,7 +120,7 @@ league/
 ├── rosters.csv          # 新：聯盟名單（人工維護）
 └── league.json          # 新：我隊隊名
 analysis/
-├── league.py            # 新：讀取與驗證名單
+├── league.py            # 新：讀取與驗證名單，整表覆寫到 league.roster（write_roster；roster_order 為名單檔列序）
 ├── matchup.py           # 新：§4 每類勝率與預期勝類數
 ├── moves.py             # 新：§5 waiver／交易搜尋與報告，並寫入 projection.moves_*（run、write_moves）
 ├── backtest_moves.py    # 新：§6 校準

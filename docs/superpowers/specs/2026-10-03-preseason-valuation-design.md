@@ -322,7 +322,7 @@ docs/backtests/               # 回測報告（commit）
 
 - **依賴**：`pandas`、`numpy`、`scipy`（回測 G vs Z 勝率的 Student-t 信賴區間），加進 `pyproject.toml`。
 - **進入點**：`nba-analysis = analysis.cli:app`。
-- **邊界**：`analysis` 只讀 `staging`、`mart`，只寫 `projection`；不 import `ingest`。
+- **邊界**：`analysis` 只讀 `staging`、`mart`，只寫 `projection` 與 `league`（`league.roster`，2026-10-03 追加，見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-teams-perspective-design.md` §3.1）；不 import `ingest`。
 
 ### 6.2 projection schema（Alembic 管理）
 
