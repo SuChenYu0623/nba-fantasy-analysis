@@ -41,6 +41,7 @@ class WeekInputs:
     scheduled: dict[date, set[str]]             # 當天所屬球隊有比賽的球員（目前在 NBA 名單上）
     out_until: dict[str, date]                  # 傷病調整檔的復出日：該日之前不上場
     actual: dict[date, dict[str, np.ndarray]]   # 已有實際數據（上場時間 > 0）的球員 × 日
+    dnp: dict[date, set[str]]                   # 已有逐場紀錄但上場時間 0 的球員 × 日：當天已結束、沒上場
     pct: dict[str, float]                       # 聯盟命中率（命中率類線性化用）
     tau2: np.ndarray                            # k_D × τ²_game，各類
     free_agents: list[str]
@@ -114,10 +115,15 @@ def build_inputs(week: LeagueWeek, as_of: date, league: League, opponents: dict[
     playing: dict[date, set[str]] = {}
     for day, team in zip(schedule["game_date"], schedule["team_id"]):
         playing.setdefault(day, set()).add(team)
-    done = games[(games["game_date"] >= week.start) & (games["game_date"] <= min(as_of, week.end)) & (games["minutes"] > 0)]
+    week_games = games[(games["game_date"] >= week.start) & (games["game_date"] <= min(as_of, week.end))]
+    done = week_games[week_games["minutes"] > 0]
     actual: dict[date, dict[str, np.ndarray]] = {}
     for pid, day, row in zip(done["player_id"], done["game_date"], done[list(STAT_COLUMNS)].to_numpy(dtype=float)):
         actual.setdefault(day, {})[pid] = row
+    sat = week_games[~(week_games["minutes"] > 0)]
+    dnp: dict[date, set[str]] = {}
+    for pid, day in zip(sat["player_id"], sat["game_date"]):
+        dnp.setdefault(day, set()).add(pid)
     eligibility = {pid: eligible(pos) for pid, pos in zip(players["player_id"], players["position"].fillna(""))}
     eligibility |= {pid: eligible(pos) for pid, pos in
                     zip(league.rosters["player_id"], league.rosters["yahoo_positions"].fillna(""))}
@@ -132,6 +138,7 @@ def build_inputs(week: LeagueWeek, as_of: date, league: League, opponents: dict[
         scheduled={d: {pid for pid, t in team_of.items() if t in playing.get(d, ())} for d in week.days},
         out_until={pid: d for pid, d in adjustments["return_date"].items() if d is not None and pd.notna(d)},
         actual=actual,
+        dnp=dnp,
         pct=league_pct(stats, p["games"].astype(float), pool),
         tau2=np.asarray(tau2, dtype=float),
         free_agents=sorted((set(stats.index) & set(roster["player_id"])) - set(league.rosters["player_id"])),
@@ -139,11 +146,13 @@ def build_inputs(week: LeagueWeek, as_of: date, league: League, opponents: dict[
 
 
 def _candidates(inp: WeekInputs, ids: list[str], day: date) -> list[str]:
-    """當天可上場的人（spec §4.3）：已有實際數據者；as_of 起另加球隊有比賽且不在傷病缺陣期間者。"""
+    """當天可上場的人（spec §4.3）：已有實際數據者；as_of 起另加球隊有比賽、當天還沒有逐場紀錄（DNP 不算）
+    且不在傷病缺陣期間者。"""
     done = inp.actual.get(day, {})
     if day < inp.as_of:
         return [p for p in ids if p in done]
-    return [p for p in ids if p in done or (p in inp.scheduled.get(day, ()) and inp.available(p, day))]
+    sat = inp.dnp.get(day, ())
+    return [p for p in ids if p in done or (p in inp.scheduled.get(day, ()) and p not in sat and inp.available(p, day))]
 
 
 def _totals(inp: WeekInputs, plan: dict[date, dict[str, str]]) -> Totals:
@@ -189,16 +198,18 @@ def _no_streams() -> pd.DataFrame:
 
 
 def streams(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], theirs: Totals) -> pd.DataFrame:
-    """Streaming（spec §4.4）。plan 為我方依價值排的陣容，是 ΔE 的比較基準；新簽球員從 as_of + 1 起才上場。
-    第 1 步：自由球員剩餘場次全部先發、被丟球員剩餘先發全部移除，取 ΔE 前 STREAM_SHORTLIST 名自由球員；
-    第 2 步：這些人 × 每位可丟球員，受影響的日子依價值重排後重算 ΔE。每位自由球員只留最佳丟人，取 ΔE > 0 的前 STREAM_TOP 名。"""
+    """Streaming（spec §4.4）。plan 為我方依價值排的陣容；新簽球員從 as_of + 1 起才上場，剩餘場次為 0 的自由球員不列。
+    ΔE(f) ＝ 簽 f 丟 p* 的 E − max(不動、只丟任一人) 的 E；p* 為使簽 f 後 E 最大的可丟球員（只丟人就能得到的改善不算在 f 頭上）。
+    第 1 步：f 的剩餘場次全部先發、p 的剩餘先發全部移除，依簽 f 後的最大 E 取前 STREAM_SHORTLIST 名自由球員（基準相同，不影響排序）；
+    第 2 步：這些人 × 每位可丟球員，受影響的日子依價值重排後重算；只丟 p 的 E 同樣依價值重排，每位 p 算一次。
+    取 ΔE > 0 的前 STREAM_TOP 名；改善／變差最多的類別相對於達成基準的那個陣容。"""
     future = [d for d in inp.days if d > inp.as_of]
-    fa = [f for f in inp.free_agents if f in inp.per_game]
-    if not future or not fa or not ids:
+    open_days = {f: [d for d in future if f in inp.scheduled.get(d, ()) and inp.available(f, d)]
+                 for f in inp.free_agents if f in inp.per_game}
+    fa = [f for f, days in open_days.items() if days]
+    if not fa or not ids:
         return _no_streams()
     base = _totals(inp, plan)
-    base_probs = category_probs(inp, base, theirs)
-    open_days = {f: [d for d in future if f in inp.scheduled.get(d, ()) and inp.available(f, d)] for f in fa}
     add_games = np.array([len(open_days[f]) for f in fa], dtype=float)
     drop_games = np.array([sum(p in plan[d] for d in future) for p in ids], dtype=float)
     add = np.array([inp.per_game[f] for f in fa]) * add_games[:, None]
@@ -207,19 +218,26 @@ def streams(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], t
     n = base.remaining + add_games[:, None] - drop_games[None, :]
     rough = win_probs(linear(total, inp.pct), n, linear(theirs.actual + theirs.future, inp.pct), theirs.remaining,
                       inp.tau2).sum(axis=-1)
+
+    def relined(roster: list[str], days) -> np.ndarray:
+        trial = dict(plan)
+        for d in days:
+            trial[d] = by_value(_candidates(inp, roster, d), inp.rank, inp.eligibility)
+        return category_probs(inp, _totals(inp, trial), theirs)
+
+    without = [category_probs(inp, base, theirs)] + [
+        relined([q for q in ids if q != p], [d for d in future if p in plan[d]]) for p in ids]
+    baseline = max(without, key=lambda v: v.sum())
     rows = []
     for i in np.argsort(-rough.max(axis=1), kind="stable")[:STREAM_SHORTLIST]:
         f = fa[i]
-        for p in ids:
-            roster = [q for q in ids if q != p] + [f]
-            trial = dict(plan)
-            for d in future:
-                if p in plan[d] or d in open_days[f]:
-                    trial[d] = by_value(_candidates(inp, roster, d), inp.rank, inp.eligibility)
-            probs = category_probs(inp, _totals(inp, trial), theirs)
-            rows.append({"add": f, "drop": p, "add_games": len(open_days[f]),
-                         "delta": float(probs.sum() - base_probs.sum()), "change": probs - base_probs})
-    out = pd.DataFrame(rows).sort_values("delta", ascending=False, kind="mergesort").drop_duplicates("add")
+        signed = [relined([q for q in ids if q != p] + [f], [d for d in future if p in plan[d] or d in open_days[f]])
+                  for p in ids]
+        best = max(range(len(ids)), key=lambda j: signed[j].sum())
+        change = signed[best] - baseline
+        rows.append({"add": f, "drop": ids[best], "add_games": len(open_days[f]), "delta": float(change.sum()),
+                     "change": change})
+    out = pd.DataFrame(rows).sort_values("delta", ascending=False, kind="mergesort")
     out = out[out["delta"] > 0].head(STREAM_TOP).reset_index(drop=True)
     out["gain_cat"] = pd.Series([CATEGORIES[int(c.argmax())] if c.max() > 0 else None for c in out["change"]],
                                 dtype=object, index=out.index)
