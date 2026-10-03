@@ -41,6 +41,13 @@ def test_compute_matches_search_functions():
     assert m.near_even.equals(moves.trades(s, max_dollar_gain=moves.NEAR_EVEN_MAX))
 
 
+def test_compute_searches_trades_once(monkeypatch):
+    calls, pool = [], moves._trade_pool
+    monkeypatch.setattr(moves, "_trade_pool", lambda state: calls.append(state.me) or pool(state))
+    moves.compute(small_state(), False)
+    assert calls == ["A"]
+
+
 def _cli_env(monkeypatch, tmp_path, run):
     monkeypatch.setattr(cli, "connect", lambda: nullcontext(object()))
     monkeypatch.setattr(cli, "REPORTS_DIR", tmp_path)

@@ -173,9 +173,9 @@ def _candidates(mine: list[str], theirs: list[str], fill: str | None) -> list[di
     return out
 
 
-def trades(state: LeagueState, top: int = TRADE_TOP, max_dollar_gain: float | None = None) -> pd.DataFrame:
+def _trade_pool(state: LeagueState) -> pd.DataFrame:
     """對每個對手列舉 1 換 1、2 換 1、1 換 2，依我隊 ΔE 排序（spec §5.2）。對手陣容同步更新、不補不丟。
-    每個（對象, 收到）只留 ΔE 最大的一筆；max_dollar_gain 不為 None 時只留金額差（收到 − 給出）不超過它的交易。"""
+    只留 ΔE > 0、每個（對象, 收到）ΔE 最大的一筆，附金額差（收到 − 給出）；不截斷，供主表與接近等值表共用。"""
     names, opp_mu, opp_n = _opponents(state)
     mine = state.teams[state.me]
     base_e, base_cats = current(state)
@@ -211,12 +211,21 @@ def trades(state: LeagueState, top: int = TRADE_TOP, max_dollar_gain: float | No
     out = out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort").drop_duplicates(["team", "get"]).copy()
     out["dollar_diff"] = [state.dollars.reindex(list(g)).fillna(0.0).sum() - state.dollars.reindex(list(v)).fillna(0.0).sum()
                           for g, v in zip(out["get"], out["give"])]
-    if max_dollar_gain is not None:
-        out = out[out["dollar_diff"] <= max_dollar_gain]
-    out = out.head(top)[TRADE_COLUMNS].reset_index(drop=True)
+    return out[TRADE_COLUMNS]
+
+
+def _top_trades(pool: pd.DataFrame, top: int, max_dollar_gain: float | None) -> pd.DataFrame:
+    """max_dollar_gain 不為 None 時只留金額差不超過它的交易；取前 top 筆，fill／drop 的缺值為 None。"""
+    out = pool if max_dollar_gain is None else pool[pool["dollar_diff"] <= max_dollar_gain]
+    out = out.head(top).reset_index(drop=True)
     for col in ("fill", "drop"):
         out[col] = out[col].astype(object).where(out[col].notna(), None)
     return out
+
+
+def trades(state: LeagueState, top: int = TRADE_TOP, max_dollar_gain: float | None = None) -> pd.DataFrame:
+    """交易建議（spec §5.2）：_trade_pool 的前 top 筆；max_dollar_gain 見 _top_trades。"""
+    return _top_trades(_trade_pool(state), top, max_dollar_gain)
 
 
 @dataclass(frozen=True)
@@ -232,9 +241,11 @@ class Moves:
 
 
 def compute(state: LeagueState, rosters_dirty: bool) -> Moves:
-    """算一次：我隊戰力、waiver、全部交易、接近等值交易（C spec §5）。"""
+    """算一次：該隊戰力、waiver、全部交易、接近等值交易（C spec §5）；交易只搜尋一次，兩張表由同一份結果切出。"""
     e, cats = current(state)
-    return Moves(state, e, cats, waiver(state), trades(state), trades(state, max_dollar_gain=NEAR_EVEN_MAX), rosters_dirty)
+    pool = _trade_pool(state)
+    return Moves(state, e, cats, waiver(state), _top_trades(pool, TRADE_TOP, None),
+                 _top_trades(pool, TRADE_TOP, NEAR_EVEN_MAX), rosters_dirty)
 
 
 def _category(label: str) -> str | None:
