@@ -46,8 +46,9 @@ def games_error(proj: pd.DataFrame, games: pd.DataFrame, target_season: int) -> 
     prev = games[games["season"] == target_season - 1].groupby("player_id")["minutes"].sum()
     actual = games[games["season"] == target_season].groupby("player_id").size()
     p = proj.set_index("player_id")["games"]
-    ids = prev.index[(prev >= EVAL_MINUTES)].intersection(actual.index).intersection(p.index)
-    return float(np.sqrt(((p.loc[ids] - actual.loc[ids]) ** 2).mean()))
+    ids = prev.index[prev >= EVAL_MINUTES].intersection(p.index)
+    played = actual.reindex(ids, fill_value=0)
+    return float(np.sqrt(((p.loc[ids] - played) ** 2).mean()))
 
 
 def run_layer1(games, bios, openers, targets=BACKTEST_TARGETS):

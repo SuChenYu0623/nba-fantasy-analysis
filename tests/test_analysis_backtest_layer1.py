@@ -66,3 +66,14 @@ def test_run_layer1_returns_ranked_grid_and_best():
     assert (best.decay, best.shrink_target, best.minutes_basis, best.age_adjust) == (
         top["decay"], top["shrink_target"], top["minutes_basis"], top["age_adjust"])
     assert best.games_k == games_results.sort_values(["rmse", "games_k"]).iloc[0]["games_k"]
+
+
+def test_games_error_counts_absent_players_as_zero_games():
+    rows = season_games("a", 2025, date(2024, 10, 25), n=20, minutes=30)
+    rows += season_games("b", 2025, date(2024, 10, 25), n=20, minutes=30)
+    rows += season_games("c", 2025, date(2024, 10, 25), n=5, minutes=30)
+    rows += season_games("a", 2026, date(2025, 10, 25), n=10, minutes=30)
+    rows += season_games("c", 2026, date(2025, 10, 25), n=10, minutes=30)
+    proj = pd.DataFrame({"player_id": ["a", "b", "c"], "games": [12.0, 8.0, 50.0]})
+    # a: 12 vs 10 -> 2; b: 8 vs 0 (absent) -> 8; c excluded (150 min < 500)
+    assert bt.games_error(proj, frame(rows), 2026) == pytest.approx(np.sqrt((2**2 + 8**2) / 2))
