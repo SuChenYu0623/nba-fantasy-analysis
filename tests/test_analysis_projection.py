@@ -281,3 +281,18 @@ def test_group_targets_league_mode_is_flat():
     assert t == {"G": 0.2, "F": 0.2, "C": 0.2, "league": 0.2}
     with pytest.raises(ValueError, match="unknown shrink target"):
         pj.group_targets([1], [1], np.array(["G"]), "team")
+
+
+def test_age_adjusted_prior_matches_projected_rates():
+    rows = games_for("young", 2024, 20, date(2024, 1, 1), minutes=30, pts=10) + games_for("young", 2025, 20, date(2025, 1, 1), minutes=30, pts=13)
+    rows += games_for("other", 2024, 20, date(2024, 1, 1), minutes=30, pts=8) + games_for("other", 2025, 20, date(2025, 1, 1), minutes=30, pts=8)
+    df = frame(rows)
+    bios = pd.DataFrame({"player_id": ["young", "other"], "birth_date": [date(2003, 1, 1), date(1995, 1, 1)]})
+    on = pj.ProjectionParams(1.0, "league", "season", True)
+    off = pj.ProjectionParams(1.0, "league", "season", False)
+    proj, prior = pj.project_with_prior(df, bios, OPEN, 2026, on)
+    _, prior_off = pj.project_with_prior(df, bios, OPEN, 2026, off)
+    p, p_off = (x.set_index(["player_id", "key"]) for x in (prior, prior_off))
+    proj = proj.set_index("player_id")
+    assert p.loc[("young", "r_pts"), "value"] * proj.loc["young", "minutes"] == pytest.approx(proj.loc["young", "pts"])
+    assert p.loc[("young", "r_pts"), "value"] > p_off.loc[("young", "r_pts"), "value"]

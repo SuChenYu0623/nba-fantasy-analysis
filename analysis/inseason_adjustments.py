@@ -17,6 +17,7 @@ def _date(text: str) -> date:
 
 
 def load_inseason_adjustments(path: Path, known_players: set[str]) -> pd.DataFrame:
+    """讀季中調整檔並一次回報所有格式問題；檔案不存在則回傳空表。"""
     if not path.exists():
         return pd.DataFrame(columns=OUTPUT_COLUMNS)
     df = pd.read_csv(path, dtype=str, keep_default_na=False)

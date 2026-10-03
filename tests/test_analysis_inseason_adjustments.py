@@ -63,3 +63,17 @@ def test_active_takes_latest_effective_row(tmp_path):
     assert list(active.index) == ["1"]
     assert active.loc["1", "minutes"] == 18.0 and active.loc["1", "return_date"] is None
     assert active_adjustments(adj, 2027, date(2026, 10, 31)).empty
+
+
+def test_reports_bad_return_date_and_bad_minutes(tmp_path):
+    body = (
+        "2027,1,2026-11-01,11/20/2026,,r,s\n"   # line 2 bad return_date
+        "2027,1,2026-11-02,,abc,r,s\n"          # line 3 non-numeric minutes
+        "2027,1,2026-11-03,,-5,r,s\n"           # line 4 negative minutes
+    )
+    with pytest.raises(InseasonAdjustmentError) as exc:
+        load_inseason_adjustments(write(tmp_path, body), {"1"})
+    message = str(exc.value)
+    assert "line 2: return_date is not YYYY-MM-DD" in message
+    assert "line 3: minutes is not a number" in message
+    assert "line 4: minutes must be within 0-48" in message

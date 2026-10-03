@@ -80,7 +80,7 @@ def review_list_cmd(season: int = typer.Option(..., help="目標季（結束年�
 @app.command("project")
 def project_cmd(season: int = typer.Option(..., help="目標季（結束年份）"),
                 force_prior: bool = typer.Option(False, "--force-prior", help="開季後仍覆寫凍結的季前 prior")) -> None:
-    """用 params.json ＋ adjustments.csv 算預測，寫入 projection.player_projection 與 player_prior。"""
+    """用 params.json ＋ adjustments.csv 算預測，寫入 projection.player_projection 與 player_prior（開季後 prior 凍結）。"""
     try:
         params, _ = load_params(PARAMS_PATH)
     except (FileNotFoundError, ValueError) as exc:
@@ -93,13 +93,15 @@ def project_cmd(season: int = typer.Option(..., help="目標季（結束年份�
             _fail(str(exc))
         openers, bios = wh.load_openers(conn), wh.load_bios(conn)
         _require_season(openers, season, "regular-season schedule")
-        if not force_prior and today_et() >= openers[season] and not read_prior(conn, season).empty:
-            _fail(f"season {season} started on {openers[season]}; player_prior is frozen. Use --force-prior to overwrite it")
+        frozen = not force_prior and today_et() >= openers[season] and not read_prior(conn, season).empty
         everyone, prior = project_with_prior(games, bios, openers[season], season, params, adjustments)
         proj = current_players(everyone, players, adjustments, season)
         phash = params_hash(PARAMS_PATH, ADJUSTMENTS_PATH)
         write_projection(conn, season, proj, phash)
-        write_prior(conn, season, prior, phash)
+        if not frozen:
+            write_prior(conn, season, prior, phash)
+    if frozen:
+        typer.echo(f"player_prior for season {season} is frozen since {openers[season]}; kept (use --force-prior to overwrite)")
     typer.echo(f"projected {len(proj)} players for season {season} ({int(proj['adjusted'].sum())} adjusted)")
     typer.echo(f"excluded {len(everyone) - len(proj)} players not on a current roster or in adjustments")
     if params.age_adjust:
@@ -157,6 +159,6 @@ def inseason_cmd(season: int = typer.Option(..., help="目標季（結束年份�
     with connect() as conn:
         try:
             result = inseason.run(conn, season, day, PARAMS_PATH, INSEASON_ADJUSTMENTS_PATH)
-        except (InseasonAdjustmentError, ValueError) as exc:
+        except (InseasonAdjustmentError, FileNotFoundError, ValueError) as exc:
             _fail(str(exc))
     typer.echo(result.message)

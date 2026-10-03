@@ -26,7 +26,7 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 | `venv/bin/nba fetch-bios` | 補抓缺出生日期的球員（ESPN core API），供年齡曲線使用 |
 | `venv/bin/nba backup` | `pg_dump` 到 `backups/`，保留最近 14 份 |
 
-每次執行都記錄在 `raw.ingest_run`；結束碼非 0 代表 `partial` 或 `failed`，錯誤明細在該表的 `errors` 欄位。
+每次執行都記錄在 `raw.ingest_run`；結束碼非 0 代表 `partial` 或 `failed`，錯誤明細在該表的 `errors` 欄位。`nba update` 的季中快照結果（寫入或略過的原因）記在 `args.inseason`。
 
 ## 分層
 
@@ -61,9 +61,11 @@ venv/bin/pytest
 | `venv/bin/nba-analysis backtest` | 跑兩層回測，寫 `docs/backtests/` 報告與 `projections/params.json`（兩者都 commit） |
 | `venv/bin/nba-analysis backtest-inseason` | 季中更新回測，寫 `docs/backtests/` 報告；同時優於兩個基準時才寫入 `params.json` 的 `inseason` 區塊（兩者都 commit） |
 | `venv/bin/nba-analysis review-list --season 2027` | 列出需要人工檢查上場時間的球員（換隊、新秀、出賽過少） |
-| `venv/bin/nba-analysis project --season 2027` | 用 `params.json` ＋ `projections/adjustments.csv` 算預測，並寫入凍結的季前 prior（開季後需 `--force-prior` 才會覆寫） |
+| `venv/bin/nba-analysis project --season 2027` | 用 `params.json` ＋ `projections/adjustments.csv` 算預測，並寫入凍結的季前 prior（開季後只更新 `player_projection`、保留 prior；加 `--force-prior` 才覆寫 prior） |
 | `venv/bin/nba-analysis value --season 2027` | 算分數、排名、拍賣金額，排名表輸出到 `reports/values_2027.md` |
 | `venv/bin/nba-analysis inseason --season 2027 [--as-of YYYY-MM-DD]` | 產生當日（或指定日）季中快照：剩餘賽季預測與估值。`nba update` 會自動執行 |
+
+每季開幕前依序執行 `nba-analysis backtest` → `nba-analysis backtest-inseason` → `nba-analysis project --season <季>`；`backtest` 會重寫 `params.json`、移除 `inseason` 區塊，所以之後一定要重跑 `backtest-inseason`。
 
 人工調整只能改上場時間與出賽場數，寫在 `projections/adjustments.csv`。每一列都要填 `reason` 與 `source`。
 

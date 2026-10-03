@@ -125,6 +125,7 @@ def group_targets(made, exposure, groups, mode: str) -> dict[str, float]:
 
 
 def shrink_targets(made, exposure, groups, mode: str) -> np.ndarray:
+    """每位球員所屬群組的收縮目標。"""
     targets = group_targets(made, exposure, groups, mode)
     return np.array([targets[g] for g in np.asarray(groups)], dtype=float)
 

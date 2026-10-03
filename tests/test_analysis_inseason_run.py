@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from analysis import inseason as ins
+from analysis.categories import STAT_COLUMNS
 from analysis.projection import PRIOR_COLUMNS, PRIOR_KEYS, TARGET_GROUPS, TARGET_PREFIX
 from analysis.store import write_prior
 from tests.analysis_support import frame
@@ -89,9 +90,33 @@ def test_adjusted_off_roster_player_joins_pool(env):
 def test_load_inseason_params(tmp_path):
     path = tmp_path / "params.json"
     path.write_text(json.dumps({"inseason": BLOCK}))
-    assert ins.load_inseason_params(path) == ins.InseasonParams(0.5, 5.0, 10.0, 20.0)
-    path.write_text(json.dumps({"projection": {}}))
-    assert ins.load_inseason_params(path) is None
-    path.write_text(json.dumps({"inseason": {"lambda": 1}}))
+    path.write_text(json.dumps({"valuation": {"method": "z"}, "inseason": BLOCK}))
+    assert ins.load_inseason_params(path) == (ins.InseasonParams(0.5, 5.0, 10.0, 20.0), "z")
+    path.write_text(json.dumps({"valuation": {"method": "g"}}))
+    assert ins.load_inseason_params(path) == (None, "g")
+    path.write_text(json.dumps({"valuation": {"method": "z"}, "inseason": {"lambda": 1}}))
     with pytest.raises(ValueError, match="params.json is invalid"):
         ins.load_inseason_params(path)
+
+
+def test_run_requires_params_file_and_valuation_method(env):
+    conn, params, adj = env
+    write_prior(conn, 2027, _prior(), "h")
+    params.write_text(json.dumps({"inseason": BLOCK}))
+    with pytest.raises(ValueError, match="params.json is invalid"):
+        ins.run(conn, 2027, OPEN + timedelta(days=3), params, adj)
+    params.unlink()
+    with pytest.raises(FileNotFoundError, match="nba-analysis backtest"):
+        ins.run(conn, 2027, OPEN + timedelta(days=3), params, adj)
+
+
+def test_method_g_writes_snapshot(env, monkeypatch):
+    conn, params, adj = env
+    write_prior(conn, 2027, _prior(), "h")
+    params.write_text(json.dumps({"projection": {}, "valuation": {"method": "g"}, "inseason": BLOCK}))
+    rows = [{"season": 2026, "player_id": pid, "week_num": w, **{c: 1.0 + ((i * w) % 5) * 0.3 for c in STAT_COLUMNS}}
+            for i, pid in enumerate(IDS) for w in range(1, 17)]
+    monkeypatch.setattr(ins.wh, "load_player_weeks", lambda c: pd.DataFrame(rows))
+    result = ins.run(conn, 2027, OPEN + timedelta(days=3), params, adj)
+    assert result.written
+    assert conn.execute("SELECT count(*), min(method) FROM projection.inseason_value").fetchone() == (N - 1, "g")

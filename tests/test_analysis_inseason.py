@@ -34,9 +34,10 @@ def schedule(days: int = 30) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def run(prior, games, as_of, params=P, positions=NO_POS, teams=None, adjustments=None):
+def run(prior, games, as_of, params=P, positions=NO_POS, teams=None, adjustments=None, current_teams=None):
     teams = pd.Series({"a": "1"}) if teams is None else teams
-    out = ins.update_projection(prior, frame(games), positions, schedule(), teams, as_of, params, adjustments)
+    out = ins.update_projection(prior, frame(games), positions, schedule(), teams, as_of, params, adjustments,
+                               current_teams=current_teams)
     assert list(out.columns) == INSEASON_COLUMNS
     return out.set_index("player_id")
 
@@ -87,6 +88,15 @@ def test_traded_player_follows_new_team():
     assert a["games_played"] == 5
 
 
+def test_roster_team_overrides_last_played_team():
+    games = [game("a", day(i), 2027, minutes=30, team_id="1") for i in range(6)]
+    a = run(prior_frame("a"), games, day(8), current_teams=pd.Series({"a": "2"})).loc["a"]
+    assert a["games"] == pytest.approx(len(range(8, 30, 2)) * 0.8)
+    assert a["games_played"] == 6
+    stay = run(prior_frame("a"), games, day(8), current_teams=pd.Series({"a": "1"})).loc["a"]
+    assert stay["games"] == pytest.approx(22 * ((0.8 * 20 + 6) / (20 + 8)))
+
+
 def test_no_team_means_no_remaining():
     z = run(prior_frame("z"), [], day(3), teams=pd.Series({"z": np.nan})).loc["z"]
     assert z["games"] == 0.0 and z["minutes"] == 30.0
@@ -114,6 +124,13 @@ def test_zero_minutes_means_zero_dd():
     adj = pd.DataFrame({"return_date": [None], "minutes": [0.0]}, index=pd.Index(["a"], name="player_id"))
     a = run(prior_frame("a"), [], day(1), adjustments=adj).loc["a"]
     assert a["dd_rate"] == 0.0 and a["pts"] == 0.0
+
+
+def test_adjusted_only_when_adjustment_changes_something():
+    past = pd.DataFrame({"return_date": [day(-2)], "minutes": [np.nan]}, index=pd.Index(["a"], name="player_id"))
+    assert not run(prior_frame("a"), [], day(3), adjustments=past).loc["a"]["adjusted"]
+    future = pd.DataFrame({"return_date": [day(10)], "minutes": [np.nan]}, index=past.index)
+    assert run(prior_frame("a"), [], day(3), adjustments=future).loc["a"]["adjusted"]
 
 
 def test_adjusted_player_without_prior_or_games_is_projected():

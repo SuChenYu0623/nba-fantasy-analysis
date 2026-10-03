@@ -64,4 +64,5 @@ def load_schedule(conn) -> pd.DataFrame:
 
 
 def load_fantasy_weeks(conn) -> pd.DataFrame:
+    """各季 fantasy 週的起迄日。"""
     return _frame(conn, "SELECT season, week_num, start_date, end_date FROM mart.dim_fantasy_week ORDER BY season, week_num")

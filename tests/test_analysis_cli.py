@@ -85,12 +85,15 @@ def test_value_writes_nothing_when_dollar_check_fails(monkeypatch, conn, tmp_pat
     assert conn.execute("SELECT count(*) FROM projection.player_value").fetchone() == (0,)
 
 
+PROJ = pd.DataFrame([{c: 1.0 for c in PROJECTION_COLUMNS} | {"player_id": "1", "position": "G", "adjusted": False}])
+
+
 def _project_env(monkeypatch, conn, tmp_path, today):
     use_db(monkeypatch, conn, tmp_path)
     truncate_projection(conn)
     players = pd.DataFrame({"player_id": ["1"], "display_name": ["A"], "current_team_id": ["1"], "position": ["G"],
                             "on_current_roster": [True]})
-    proj = pd.DataFrame([{c: 1.0 for c in PROJECTION_COLUMNS} | {"player_id": "1", "position": "G", "adjusted": False}])
+    proj = PROJ
     prior = pd.DataFrame([{"player_id": "1", "key": "minutes", "value": 30.0, "strength": None}])
     monkeypatch.setattr(cli.wh, "load_games", lambda c: frame([]))
     monkeypatch.setattr(cli.wh, "load_players", lambda c: players)
@@ -108,21 +111,50 @@ def test_project_writes_prior_before_opener(monkeypatch, conn, tmp_path):
     assert conn.execute("SELECT count(*) FROM projection.player_prior WHERE season = 2027").fetchone() == (1,)
 
 
-def test_project_refuses_to_overwrite_prior_after_opener(monkeypatch, conn, tmp_path):
+def test_project_keeps_frozen_prior_after_opener(monkeypatch, conn, tmp_path):
     _project_env(monkeypatch, conn, tmp_path, date(2026, 10, 10))
     runner.invoke(cli.app, ["project", "--season", "2027"])
     monkeypatch.setattr(cli, "today_et", lambda: date(2026, 10, 20))
+    monkeypatch.setattr(cli, "project_with_prior", lambda *a, **k: (PROJ, pd.DataFrame(
+        [{"player_id": "1", "key": "minutes", "value": 99.0, "strength": None}])))
     result = runner.invoke(cli.app, ["project", "--season", "2027"])
-    assert result.exit_code == 1
-    assert "frozen" in result.output and "--force-prior" in result.output
+    assert result.exit_code == 0, result.output
+    assert "player_prior for season 2027 is frozen since 2026-10-20; kept (use --force-prior to overwrite)" in result.output
+    assert conn.execute("SELECT value FROM projection.player_prior WHERE season = 2027").fetchone() == (30.0,)
     forced = runner.invoke(cli.app, ["project", "--season", "2027", "--force-prior"])
     assert forced.exit_code == 0, forced.output
+    assert conn.execute("SELECT value FROM projection.player_prior WHERE season = 2027").fetchone() == (99.0,)
 
 
 def test_project_after_opener_writes_prior_when_none_exists(monkeypatch, conn, tmp_path):
     _project_env(monkeypatch, conn, tmp_path, date(2026, 11, 1))
     result = runner.invoke(cli.app, ["project", "--season", "2027"])
     assert result.exit_code == 0, result.output
+
+
+def test_backtest_inseason_exit_code_follows_pass(monkeypatch, conn, tmp_path):
+    use_db(monkeypatch, conn, tmp_path)
+    monkeypatch.setattr(cli, "PARAMS_PATH", tmp_path / "params.json")
+    (tmp_path / "params.json").write_text("{}")
+    outcome = {"passed": False}
+    monkeypatch.setattr(cli, "run_backtest_inseason", lambda *a: ({"lambda": 0.5}, outcome["passed"], tmp_path / "r.md"))
+    failed = runner.invoke(cli.app, ["backtest-inseason"])
+    assert failed.exit_code == 1 and "params.json 未更新" in failed.output
+    outcome["passed"] = True
+    ok = runner.invoke(cli.app, ["backtest-inseason"])
+    assert ok.exit_code == 0 and "已更新 inseason 區塊" in ok.output
+
+
+def test_inseason_command_reports_missing_params_cleanly(monkeypatch, conn, tmp_path):
+    use_db(monkeypatch, conn, tmp_path)
+
+    def missing(*a):
+        raise FileNotFoundError("params.json 不存在，請先執行 nba-analysis backtest")
+
+    monkeypatch.setattr(cli.inseason, "run", missing)
+    result = runner.invoke(cli.app, ["inseason", "--season", "2027", "--as-of", "2026-11-05"])
+    assert result.exit_code == 1 and "nba-analysis backtest" in result.output
+    assert not isinstance(result.exception, FileNotFoundError)
 
 
 def test_inseason_command(monkeypatch, conn, tmp_path):

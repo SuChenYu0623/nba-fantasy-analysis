@@ -57,7 +57,7 @@ A 的 `project` 在寫 `player_projection` 時，同時寫入季前預測的組�
 
 - `projection.py` 的 `project` 改為同時回傳上述元件；`player_projection` 的輸出不變。
 - 訓練窗口內沒有資料的球員（只在調整檔中出現）：`value` 為收縮目標，`strength` 為 k。
-- **凍結**：`as_of` ≥ 該季開幕日時，`project` 拒絕覆寫該季 `player_prior`，除非加 `--force-prior`。
+- **凍結**：`as_of` ≥ 該季開幕日且 `player_prior` 已存在時，`project` 仍重算並寫入 `player_projection`，但略過 `write_prior` 並印出 `player_prior for season <s> is frozen since <opener>; kept (use --force-prior to overwrite)`（exit 0）；加 `--force-prior` 才兩者都寫。
 
 ## 4. 更新方法
 
@@ -89,7 +89,7 @@ wᵢ = 0.5 ^ (由近到遠的場次序 / h)，最近一場序號為 0
 剩餘場數 = 所屬球隊剩餘賽程場數 × 出賽率
 ```
 
-- **所屬球隊**：本季最近一場出賽的球隊；本季未出賽者用 `mart.dim_player.current_team_id`；本季未出賽且沒有球隊者，剩餘場數為 0。
+- **所屬球隊**：目前在任一隊名單上者，用 `mart.dim_player.current_team_id`（交易當天即切換）；否則用本季最近一場出賽的球隊；再否則 `current_team_id`；都沒有球隊者，剩餘場數為 0。回測沒有歷史名單，使用最近一場出賽的球隊。
 - **球隊已賽場數**：所屬球隊在「球員本季第一次替該隊出賽日」之後（含）已完成的比賽數；本季未出賽者為 0。分子與分母都只計所屬球隊，出賽率因此落在 0–1。
 - 沒有 prior 的球員：季前出賽率取 A 的全體平均出賽率 μ。
 
@@ -125,7 +125,7 @@ wᵢ = 0.5 ^ (由近到遠的場次序 / h)，最近一場序號為 0
   - 效率：A 的 `standardized_rmse`，以剩餘分鐘加權，11 類平均（同 A 的 `per_game_errors`，實際值取 `as_of` 之後）。
   - 上場時間：預測每場上場時間 vs `as_of` 之後實際平均，以剩餘出賽場數加權的 RMSE。
   - 剩餘場數：預測剩餘場數 vs 實際剩餘出賽場數的 RMSE。
-- **候選**：λ ∈ {0.1, 0.25, 0.5, 1}；M₀ ∈ {2, 5, 10} × h ∈ {5, 10, 20}；G₀ ∈ {10, 20, 41}。三組互相獨立，各自以「所有時間點、兩季的平均誤差」最小者勝出（共 16 組）。
+- **候選**：λ ∈ {0.1, 0.25, 0.5, 1}；M₀ ∈ {0.5, 1, 2, 5, 10} × h ∈ {2, 3, 5, 10, 20}；G₀ ∈ {10, 20, 41}。三組互相獨立，各自以「所有時間點、兩季的平均誤差」最小者勝出（共 25 + 4 + 3 = 32 組）。
 - **基準**：「只用季前」（λ→∞、M₀→∞、G₀→∞）與「只用本季」（λ=0、M₀=0、G₀=0；本季無資料者用季前）。報告逐時間點列出三者。
 - **產出**：`docs/backtests/YYYY-MM-DD-inseason-backtest.md` 與 `params.json` 的 `inseason` 區塊（`lambda`、`minutes_m0`、`minutes_half_life`、`games_g0`），兩者都 commit。
 
@@ -150,7 +150,7 @@ Alembic migration `0004`：
 | `nba-analysis project --season 2027 [--force-prior]` | 既有指令；新增寫入 `player_prior` 與凍結檢查 |
 
 - `nba update` 只在 dbt seed、run、test 都成功時，於 dbt 之後呼叫 `analysis.inseason.run(conn, season, as_of)`。`ingest` 因此 import `analysis`；`analysis` 仍不 import `ingest`。
-- 略過（例行賽以外、該季沒有 `player_prior`、`params.json` 沒有 `inseason` 區塊）：記錄原因，不算錯誤。
+- 略過（例行賽以外、該季沒有 `player_prior`、`params.json` 沒有 `inseason` 區塊）：原因寫入 `raw.ingest_run.args.inseason`（成功寫入時同欄記錄結果訊息），不算錯誤。
 - 失敗：錯誤寫入 `raw.ingest_run.errors`，狀態為 `partial`，不阻擋備份。
 - 同一個 commit 更新 README（指令表、分層說明）。
 
@@ -178,7 +178,7 @@ migrations/versions/0004_inseason_schema.py
 | 剩餘場數 | 出賽率公式、換隊後的球隊已賽場數、`return_date` 排除的賽程 |
 | 調整檔 | 生效日選取、復出日過期、各種拒絕條件 |
 | 剩餘週數、例行賽期間判斷 | 邊界日期（開幕日、最後一天、季後） |
-| 儲存 | `nba_test`：同日重跑覆蓋、不同日並存；開季後 `project` 拒絕覆寫 prior、`--force-prior` 可覆寫 |
+| 儲存 | `nba_test`：同日重跑覆蓋、不同日並存；開季後 `project` 保留 prior 但仍更新 projection、`--force-prior` 可覆寫 prior |
 | `nba update` 整合 | 略過與失敗時的 `ingest_run` 狀態 |
 | 回測 | 小型人造資料跑通，基準與候選都出現在結果中 |
 

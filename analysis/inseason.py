@@ -87,7 +87,8 @@ def _team_games(played: pd.DataFrame, schedule: pd.DataFrame, teams: pd.Series, 
 
 def update_projection(prior: pd.DataFrame, season_games: pd.DataFrame, positions: pd.Series, schedule: pd.DataFrame,
                       fallback_teams: pd.Series, as_of: date, params: InseasonParams,
-                      adjustments: pd.DataFrame | None = None) -> pd.DataFrame:
+                      adjustments: pd.DataFrame | None = None, *, current_teams: pd.Series | None = None) -> pd.DataFrame:
+    """球隊解析順序：current_teams（每日名單）→ 本季最近一場出賽的球隊 → fallback_teams（spec §4.3）。"""
     adj = adjustments if adjustments is not None else pd.DataFrame(columns=["return_date", "minutes"])
     played = season_games[(pd.to_datetime(season_games["game_date"]) < pd.Timestamp(as_of)) & (season_games["minutes"] > 0)]
     value = prior.pivot(index="player_id", columns="key", values="value")
@@ -122,13 +123,16 @@ def update_projection(prior: pd.DataFrame, season_games: pd.DataFrame, positions
     for pid, row in adj.iterrows():
         if pd.notna(row["minutes"]):
             minutes[pid] = float(row["minutes"])
+            adjusted[pid] = True
         return_date = row["return_date"]
         if return_date is not None and not pd.isna(return_date) and return_date > as_of:
             resume[pid] = return_date
-        adjusted[pid] = True
+            adjusted[pid] = True
 
     last_team = played.sort_values(["game_date", "event_id"]).groupby("player_id")["team_id"].last()
     teams = last_team.reindex(index).fillna(fallback_teams.reindex(index))
+    if current_teams is not None:
+        teams = current_teams.reindex(index).fillna(teams)
     remaining, done, gp_team = _team_games(played, schedule, teams, resume, as_of)
     avail_start, _ = start("avail")
     avail = np.clip(blend(avail_start, params.games_g0, gp_team, done), 0.0, 1.0)
@@ -158,14 +162,18 @@ class RunResult:
     players: int = 0
 
 
-def load_inseason_params(path: Path) -> InseasonParams | None:
-    raw = json.loads(path.read_text())
-    if "inseason" not in raw:
-        return None
-    block = raw["inseason"]
+def load_inseason_params(path: Path) -> tuple[InseasonParams | None, str]:
+    """讀一次 params.json，回傳 (inseason 參數或 None, valuation.method)。"""
+    if not path.exists():
+        raise FileNotFoundError(f"{path} 不存在，請先執行 nba-analysis backtest")
     try:
+        raw = json.loads(path.read_text())
+        method = raw["valuation"]["method"]
+        if "inseason" not in raw:
+            return None, method
+        block = raw["inseason"]
         return InseasonParams(float(block["lambda"]), float(block["minutes_m0"]),
-                              float(block["minutes_half_life"]), float(block["games_g0"]))
+                              float(block["minutes_half_life"]), float(block["games_g0"])), method
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
 
@@ -179,17 +187,18 @@ def run(conn, season: int, as_of: date, params_path: Path, adjustments_path: Pat
     prior = read_prior(conn, season)
     if prior.empty:
         return RunResult(False, f"skipped: season {season} has no player_prior; run nba-analysis project --season {season} before the opener")
-    params = load_inseason_params(params_path)
+    params, method = load_inseason_params(params_path)
     if params is None:
         return RunResult(False, "skipped: params.json has no inseason block; run nba-analysis backtest-inseason")
-    method = json.loads(params_path.read_text())["valuation"]["method"]
 
     games, players = wh.load_games(conn), wh.load_players(conn)
+    roster = players[players["on_current_roster"].astype(bool)]
     adjustments = active_adjustments(load_inseason_adjustments(adjustments_path, set(players["player_id"])), season, as_of)
     history = games[pd.to_datetime(games["game_date"]) < pd.Timestamp(as_of)]
     proj = update_projection(prior, history[history["season"] == season], primary_positions(history), schedule,
-                             players.set_index("player_id")["current_team_id"], as_of, params, adjustments)
-    pool = set(players.loc[players["on_current_roster"].astype(bool), "player_id"]) | set(adjustments.index)
+                             players.set_index("player_id")["current_team_id"], as_of, params, adjustments,
+                             current_teams=roster.set_index("player_id")["current_team_id"])
+    pool = set(roster["player_id"]) | set(adjustments.index)
     proj = proj[proj["player_id"].isin(pool)].reset_index(drop=True)
 
     player_weeks = wh.load_player_weeks(conn)

@@ -51,6 +51,7 @@ def read_projection(conn, season: int) -> pd.DataFrame:
 
 
 def write_prior(conn, season: int, prior: pd.DataFrame, phash: str) -> None:
+    """整季覆寫 player_prior。"""
     with conn.transaction():
         conn.execute("DELETE FROM projection.player_prior WHERE season = %s", (season,))
         with conn.cursor() as cur:
@@ -63,6 +64,7 @@ def write_prior(conn, season: int, prior: pd.DataFrame, phash: str) -> None:
 
 
 def read_prior(conn, season: int) -> pd.DataFrame:
+    """讀取該季凍結的季前 prior；沒有則為空表。"""
     with conn.cursor() as cur:
         cur.execute(f"SELECT {', '.join(PRIOR_COLUMNS)} FROM projection.player_prior WHERE season = %s ORDER BY player_id, key", (season,))
         df = pd.DataFrame(cur.fetchall(), columns=PRIOR_COLUMNS)
