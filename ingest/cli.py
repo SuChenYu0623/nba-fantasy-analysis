@@ -90,7 +90,7 @@ def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool,
             raise
         finally:
             conn.rollback()
-            finish_run(conn, run_id, status, stats.counts, stats.errors)
+            finish_run(conn, run_id, status, stats.counts, stats.errors, stats.notes)
             conn.commit()
     _print_summary(status, stats)
     return 0 if status == "success" else 1
@@ -106,6 +106,7 @@ def _update_inseason(conn: psycopg.Connection, stats: RunStats, today: date) -> 
         stats.errors.append({"table": "inseason", "key": today.isoformat(), "url": None, "error": repr(exc)})
         return True
     typer.echo(f"inseason: {result.message}")
+    stats.notes["inseason"] = result.message
     if result.written:
         stats.counts["inseason_projection"] = result.players
     return False

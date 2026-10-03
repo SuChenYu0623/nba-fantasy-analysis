@@ -159,6 +159,7 @@ def test_update_writes_inseason_snapshot(env, conn, monkeypatch):
     assert last_run(conn)[2:4] == ("success", {"espn_news": 1, "inseason_projection": 3})
     assert "wrote 3 players" in result.output
     assert len(env["inseason"]) == 1
+    assert last_run(conn)[1]["inseason"] == "wrote 3 players for season 2027 as of 2026-11-05"
 
 
 def test_update_skipped_inseason_is_success(env, conn, monkeypatch):
@@ -167,6 +168,7 @@ def test_update_skipped_inseason_is_success(env, conn, monkeypatch):
     assert result.exit_code == 0
     assert "inseason: skipped: test" in result.output
     assert last_run(conn)[2] == "success"
+    assert last_run(conn)[1]["inseason"] == "skipped: test"
 
 
 def test_update_inseason_failure_is_partial_and_still_backs_up(env, conn, monkeypatch):

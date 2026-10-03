@@ -22,6 +22,7 @@ ET = ZoneInfo("America/New_York")
 class RunStats:
     counts: dict[str, int] = field(default_factory=dict)
     errors: list[dict] = field(default_factory=list)
+    notes: dict = field(default_factory=dict)
 
 
 def season_bounds(season: int) -> tuple[date, date]:

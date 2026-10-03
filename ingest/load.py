@@ -57,11 +57,14 @@ def start_run(conn, command: str, args: dict) -> int:
     ).fetchone()[0]
 
 
-def finish_run(conn, run_id: int, status: str, counts: dict, errors: list) -> None:
+def finish_run(conn, run_id: int, status: str, counts: dict, errors: list, notes: dict | None = None) -> None:
+    """結束一次執行；notes 非空時併入 args。"""
     conn.execute(
         "UPDATE raw.ingest_run SET status = %s, counts = %s, errors = %s, finished_at = now() WHERE id = %s",
         (status, Jsonb(counts), Jsonb(errors), run_id),
     )
+    if notes:
+        conn.execute("UPDATE raw.ingest_run SET args = args || %s WHERE id = %s", (Jsonb(notes), run_id))
 
 
 LATEST_EVENTS_SQL = """
