@@ -303,6 +303,14 @@ def test_win_win_keeps_non_negative_opponent_delta_in_order():
     assert list(moves.win_win_trades(pool, top=2)["get"]) == [("b1",), ("b2",)]
 
 
+def test_win_win_dollar_gain_cap_boundary_and_filter_before_dedupe():
+    # 同一個（對象, 收到）：我方 ΔE 最大的 a0 金額差 +10.01 被擋，a1 恰 +10 留下；b3 只有 +10.01 的給法，整筆不列
+    pool = pool_of([0.5, 0.3, 0.2], [0.1, 0.1, 0.1], [10.01, 10.0, 10.01])
+    pool["get"] = [("b0",), ("b0",), ("b3",)]
+    out = moves.win_win_trades(pool)
+    assert list(zip(out["give"], out["get"])) == [(("a1",), ("b0",))]
+
+
 def test_near_even_rule_unchanged_and_carries_opp_delta():
     pool = pool_of([0.5, 0.4, 0.3, 0.2], [-0.01, 0.0, 0.3, 0.1], [50.0, 0.0, 5.0, 6.0])
     out = moves.near_even_trades(pool)

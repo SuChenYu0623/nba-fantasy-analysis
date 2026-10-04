@@ -32,7 +32,7 @@ def win_win_state():
     x = pd.DataFrame({"a1": only(reb=2), "a2": only(reb=2), "b1": only(ast=2), "b2": only(ast=2), "c1": [0.0] * C,
                       "f": only(stl=0.5)}).T
     x.columns = list(CATEGORIES)
-    return moves.LeagueState(x=x, dollars=pd.Series({"a1": 5.0, "a2": 5.0, "b1": 8.0, "b2": 20.0, "c1": 1.0, "f": 0.0}),
+    return moves.LeagueState(x=x, dollars=pd.Series({"a1": 5.0, "a2": 5.0, "b1": 8.0, "b2": 12.0, "c1": 1.0, "f": 0.0}),
                              teams={"A": ["a1", "a2"], "B": ["b1", "b2"], "C": ["c1"]}, me="A", free_agents=["f"],
                              tau2=np.ones(C), variance_scale=2.5, source="B 季中快照 2026-11-03", missing=[("ghost", "B")])
 
@@ -43,18 +43,18 @@ def test_render_report_sections():
     m = moves.compute(win_win_state(), True)
     text = moves.render_report(m, names, date(2026, 11, 4))
     for expected in ("# 2026-11-04 Waiver 與交易建議", "B 季中快照 2026-11-03", "league/rosters.csv 有未 commit 的修改",
-                     "- 波動倍數 k：2.5", "## 我隊目前戰力", "## Waiver 建議", "## 雙贏交易", "## 名單上找不到預測的球員",
+                     "- 波動倍數 k：2.5", "## 我隊目前戰力", "## Waiver 建議", "## 雙贏交易（對方 ΔE ≥ 0、金額差 ≤ +$10）", "## 名單上找不到預測的球員",
                      "Ghost（B，ghost）"):
         assert expected in text
     assert "## 交易建議" not in text
-    assert text.index("## 雙贏交易") < text.index("## 接近等值的交易（金額差 ≤ +$5）") < text.index("## 名單上找不到預測的球員")
+    assert text.index("## 雙贏交易（對方 ΔE ≥ 0、金額差 ≤ +$10）") < text.index("## 接近等值的交易（金額差 ≤ +$5）") < text.index("## 名單上找不到預測的球員")
     header = "| 對象 | 給出 | 收到 | 補入 | 丟掉 | ΔE | 對方 ΔE | 改善最多 | 變差最多 | 金額差 |"
     assert text.count(header) == 2
     win = text.split("## 雙贏交易")[1].split("## 接近等值")[0]
     near = text.split("## 接近等值的交易（金額差 ≤ +$5）")[1].split("## 名單上")[0]
     r = m.win_win.iloc[0]
     assert f"| {r.delta:+.3f} | {r.opp_delta:+.3f} |" in win and "Brick" in win and "Bravo" in win
-    assert "Bravo" in near and "Brick" not in near  # b2 金額差 +15 超過門檻
+    assert "Bravo" in near and "Brick" not in near  # b2 金額差 +7 超過 +$5 門檻（但在雙贏的 +$10 內）
 
 
 def test_render_report_empty_trade_tables():
@@ -78,7 +78,7 @@ def test_compute_cuts_both_tables_from_the_full_pool():
     assert m.waiver.equals(moves.waiver(s))
     pool = moves._trade_pool(s)
     keys = ["team", "give", "get", "delta", "opp_delta", "dollar_diff"]
-    win = pool[pool["opp_delta"] >= 0].drop_duplicates(["team", "get"]).head(moves.TRADE_TOP).reset_index(drop=True)
+    win = pool[(pool["opp_delta"] >= 0) & (pool["dollar_diff"] <= moves.WIN_WIN_MAX_GAIN)].drop_duplicates(["team", "get"]).head(moves.TRADE_TOP).reset_index(drop=True)
     near = pool[pool["dollar_diff"] <= moves.NEAR_EVEN_MAX].drop_duplicates(["team", "get"]).head(moves.TRADE_TOP).reset_index(drop=True)
     assert len(win) > 0 and len(near) > 0
     assert m.win_win[keys].equals(win[keys]) and m.near_even[keys].equals(near[keys])

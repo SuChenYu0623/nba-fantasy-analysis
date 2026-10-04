@@ -151,6 +151,7 @@ def waiver(state: LeagueState, top: int = WAIVER_TOP) -> pd.DataFrame:
 
 TRADE_TOP = 30
 NEAR_EVEN_MAX = 5.0
+WIN_WIN_MAX_GAIN = 10.0
 TRADE_COLUMNS = ["team", "give", "get", "fill", "drop", "delta", "opp_delta", "gain_cat", "loss_cat", "dollar_diff"]
 # 候選交易的 8 個位置（值為球員在 x 的列號；空位指向最後一列的 0 向量）：給出 2、收到 2、我方補／丟、對方補／丟
 SLOTS = ("give1", "give2", "get1", "get2", "fill", "drop", "opp_fill", "opp_drop")
@@ -274,8 +275,8 @@ def _top_trades(pool: pd.DataFrame, top: int) -> pd.DataFrame:
 
 
 def win_win_trades(pool: pd.DataFrame, top: int = TRADE_TOP) -> pd.DataFrame:
-    """雙贏表（win-win spec §3.2）：我方 ΔE > 0（pool 已保證）且對方 ΔE ≥ 0，依我方 ΔE 取前 top 筆。"""
-    return _top_trades(pool[pool["opp_delta"] >= 0], top)
+    """雙贏表（win-win spec §3.2）：我方 ΔE > 0（pool 已保證）、對方 ΔE ≥ 0 且金額差 ≤ WIN_WIN_MAX_GAIN，依我方 ΔE 取前 top 筆。"""
+    return _top_trades(pool[(pool["opp_delta"] >= 0) & (pool["dollar_diff"] <= WIN_WIN_MAX_GAIN)], top)
 
 
 def near_even_trades(pool: pd.DataFrame, top: int = TRADE_TOP) -> pd.DataFrame:
@@ -356,7 +357,7 @@ def render_report(m: Moves, names: pd.Series, run_date: date) -> str:
     lines += ["", "## Waiver 建議", "", "| 撿 | 丟 | ΔE | 改善最多 | 變差最多 |", "|---|---|---|---|---|"]
     lines += [f"| {_names([r.add], names)} | {_names([r.drop], names)} | {r.delta:+.3f} | {r.gain_cat} | {r.loss_cat} |"
               for r in m.waiver.itertuples(index=False)] or ["| （沒有能提升的 waiver） | | | | |"]
-    for title, df, empty in (("雙贏交易", m.win_win, "（沒有雙贏的交易）"),
+    for title, df, empty in ((f"雙贏交易（對方 ΔE ≥ 0、金額差 ≤ +${WIN_WIN_MAX_GAIN:.0f}）", m.win_win, "（沒有雙贏的交易）"),
                              (f"接近等值的交易（金額差 ≤ +${NEAR_EVEN_MAX:.0f}）", m.near_even, "（沒有能提升的交易）")):
         lines += ["", f"## {title}", "", "| 對象 | 給出 | 收到 | 補入 | 丟掉 | ΔE | 對方 ΔE | 改善最多 | 變差最多 | 金額差 |",
                   "|---|---|---|---|---|---|---|---|---|---|"]
