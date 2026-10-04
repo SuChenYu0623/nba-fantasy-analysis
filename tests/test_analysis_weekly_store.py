@@ -27,10 +27,10 @@ def sample(teams=("A", "B", "C")) -> weekly.Matchup:
                            "gain_cat": ["pts"], "loss_cat": [None]})
     built = {
         "A": weekly.TeamWeek("A", "B", {MON: {"a1": "PG", "a2": "BN"}, TUE: {"a1": "Util"}}, True, a_actual,
-                             a_actual * 2, 1, 1, np.full(C, 0.6), 6.6, stream),
+                             a_actual * 2, 1, 1, np.full(C, 0.6), 0.75, 6.6, stream),
         "B": weekly.TeamWeek("B", "A", {MON: {"b1": "C"}, TUE: {}}, True, np.zeros(S), np.zeros(S), 0, 1,
-                             np.full(C, 0.4), 4.4, weekly._no_streams()),
-        "C": weekly.TeamWeek("C", None, {MON: {}, TUE: {}}, False, np.zeros(S), np.zeros(S), 0, 0, None, None,
+                             np.full(C, 0.4), 0.25, 4.4, weekly._no_streams()),
+        "C": weekly.TeamWeek("C", None, {MON: {}, TUE: {}}, False, np.zeros(S), np.zeros(S), 0, 0, None, None, None,
                              weekly._no_streams()),
     }
     week = LeagueWeek(2027, 3, MON, date(2026, 11, 8), False)
@@ -53,9 +53,9 @@ def test_write_matchup_inserts_one_run(conn):
     row = conn.execute("SELECT season, week, week_start, week_end, as_of, source, my_team, variance_scale, rosters_dirty, "
                        "run_at FROM projection.matchup_run WHERE id = %s", (run_id,)).fetchone()
     assert row[:9] == (2027, 3, MON, date(2026, 11, 8), MON, "B 季中快照 2026-11-01", "A", 3.0, True) and row[9]
-    assert conn.execute("SELECT team, opponent, expected_wins, games_played, games_remaining FROM projection.matchup_team "
-                        "WHERE run_id = %s ORDER BY team", (run_id,)).fetchall() == [
-        ("A", "B", 6.6, 1, 1), ("B", "A", 4.4, 0, 1), ("C", None, None, 0, 0)]
+    assert conn.execute("SELECT team, opponent, win_prob_week, expected_wins, games_played, games_remaining "
+                        "FROM projection.matchup_team WHERE run_id = %s ORDER BY team", (run_id,)).fetchall() == [
+        ("A", "B", 0.75, 6.6, 1, 1), ("B", "A", 0.25, 4.4, 0, 1), ("C", None, None, None, 0, 0)]
     cats = {(r[0], r[1]): r[2:] for r in conn.execute(
         "SELECT team, category, actual, projected, win_prob FROM projection.matchup_category WHERE run_id = %s", (run_id,))}
     assert len(cats) == 3 * C

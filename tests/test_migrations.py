@@ -101,4 +101,27 @@ def test_matchup_tables(conn):
         ("matchup_team", "run_id", "bigint", "NO"), ("matchup_team", "team", "text", "NO"),
         ("matchup_team", "opponent", "text", "YES"), ("matchup_team", "expected_wins", "double precision", "YES"),
         ("matchup_team", "games_played", "integer", "NO"), ("matchup_team", "games_remaining", "integer", "NO"),
+        ("matchup_team", "win_prob_week", "double precision", "YES"),
     ]
+
+
+
+def test_0008_adds_nullable_win_prob_week_and_downgrades(conn, settings, test_db):
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.set_main_option("sqlalchemy.url", settings.sqlalchemy_url(test_db))
+    truncate_projection(conn)
+    command.downgrade(cfg, "0007")
+    try:
+        assert conn.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'projection' "
+                            "AND table_name = 'matchup_team' AND column_name = 'win_prob_week'").fetchone() == (0,)
+        run_id = conn.execute(
+            "INSERT INTO projection.matchup_run (season, week, week_start, week_end, as_of, source, my_team, "
+            "variance_scale, rosters_dirty) VALUES (2027, 1, '2026-10-19', '2026-10-25', '2026-10-18', 's', 'A', 2.5, "
+            "false) RETURNING id").fetchone()[0]
+        conn.execute("INSERT INTO projection.matchup_team (run_id, team, opponent, expected_wins, games_played, "
+                     "games_remaining) VALUES (%s, 'A', 'B', 5.8, 0, 30)", (run_id,))
+    finally:
+        command.upgrade(cfg, "head")
+    # 0008 之前的執行沒有本週勝率：保留為 NULL
+    assert conn.execute("SELECT opponent, expected_wins, win_prob_week FROM projection.matchup_team").fetchall() == [
+        ("B", 5.8, None)]

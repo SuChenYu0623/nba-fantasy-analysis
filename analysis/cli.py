@@ -90,15 +90,20 @@ def backtest_moves_cmd() -> None:
 
 @app.command("backtest-matchup")
 def backtest_matchup_cmd() -> None:
-    """每週對戰勝率校準：隨機聯盟 × 歷史逐日資料，於週初與第 4 天開始前選波動倍數 k，報告寫到 docs/backtests/；通過時更新 params.json 的 matchup 區塊。"""
+    """每週對戰勝率校準：隨機聯盟 × 歷史逐日資料，於週初與第 4 天開始前選波動倍數 k，再於每一天開始前檢查本週勝率並選放寬係數 a，
+    報告寫到 docs/backtests/；類別層級與本週勝率都通過時更新 params.json 的 matchup 區塊。"""
     if not PARAMS_PATH.exists():
         _fail(f"{PARAMS_PATH} 不存在，請先執行 nba-analysis backtest")
     with connect() as conn:
         summary, passed, report = run_backtest_matchup(conn, BACKTEST_DIR, PARAMS_PATH, date.today())
     typer.echo(json.dumps(summary, indent=2, ensure_ascii=False))
-    if not passed:
+    if not summary["category_passed"]:
         _fail(f"對戰勝率校準明顯偏差；params.json 未更新；見 {report}")
-    typer.echo(f"params.json 已更新 matchup 區塊（variance_scale = {summary['variance_scale']}）；報告 → {report}")
+    if not passed:
+        _fail(f"類別勝率通過，但本週勝率明顯偏差（k = {summary['variance_scale']}，a = {summary['week_spread']}）；"
+              f"params.json 未更新，請決定下一步；見 {report}")
+    typer.echo(f"params.json 已更新 matchup 區塊（variance_scale = {summary['variance_scale']}，"
+               f"week_spread = {summary['week_spread']}）；報告 → {report}")
 
 
 @app.command("review-list")

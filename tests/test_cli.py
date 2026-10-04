@@ -286,7 +286,7 @@ def test_update_moves_failure_keeps_inseason_snapshot(env, conn, monkeypatch):
 
 
 MATCHUP_MESSAGE = ("wrote matchup for season 2027 week 3 (2026-11-02 – 2026-11-08) from A 季前預測（2027 季）: "
-                   "IU 信徒 vs Evan E = 6.10")
+                   "IU 信徒 vs Evan W = 57%")
 
 
 def test_update_writes_matchup_after_moves(env, conn, monkeypatch):

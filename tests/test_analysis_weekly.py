@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, timedelta
 
 import numpy as np
@@ -10,6 +11,7 @@ from analysis.calendar import LeagueWeek
 from analysis.categories import CATEGORIES, STAT_COLUMNS
 from analysis.league import League
 from analysis.lineup import eligible
+from analysis.matchup import week_win_prob
 from analysis.projection import PROJECTION_COLUMNS
 from tests.analysis_support import frame, game
 
@@ -28,7 +30,7 @@ def stats(**kw) -> np.ndarray:
 
 
 def make(teams, per_game, *, as_of=BEFORE, scheduled=None, actual=None, dnp=None, out_until=None, opponents=None,
-         free_agents=(), tau2=1.0, rank=None) -> weekly.WeekInputs:
+         free_agents=(), tau2=1.0, week_tau2=None, rank=None) -> weekly.WeekInputs:
     ids = [p for members in teams.values() for p in members] + list(free_agents)
     return weekly.WeekInputs(
         days=DAYS, as_of=as_of, teams=teams,
@@ -37,7 +39,7 @@ def make(teams, per_game, *, as_of=BEFORE, scheduled=None, actual=None, dnp=None
         eligibility={p: eligible(ANY) for p in ids},
         scheduled={d: set(ids) for d in DAYS} if scheduled is None else scheduled,
         out_until=out_until or {}, actual=actual or {}, dnp=dnp or {}, pct=PCT, tau2=np.full(C, tau2),
-        free_agents=list(free_agents))
+        week_tau2=np.full(C, tau2 if week_tau2 is None else week_tau2), free_agents=list(free_agents))
 
 
 def team(results, name) -> weekly.TeamWeek:
@@ -144,10 +146,49 @@ def test_recommendation_benches_least_valuable_and_keeps_locked_days():
     a = team(weekly.compute(inp), "A")
     assert a.recommended
     assert a.lineup[DAYS[0]]["tov"] != "BN" and a.lineup[DAYS[0]]["a9"] == "BN"  # as_of 當天已鎖定：依價值
-    assert all(a.lineup[d]["tov"] == "BN" for d in DAYS[1:])                      # 之後依 ΔE 坐板凳
+    assert all(a.lineup[d]["tov"] == "BN" for d in DAYS[1:])                      # 之後依目標函數坐板凳
     assert all(sum(s != "BN" for s in a.lineup[d].values()) == 10 for d in DAYS)
     b = team(weekly.compute(inp), "B")
     assert b.recommended and b.expected_wins == pytest.approx(float(b.win_probs.sum()))
+    assert b.win_prob_week == week_win_prob(b.win_probs)
+
+
+def pivot_league() -> weekly.WeekInputs:
+    """只有最後一天有比賽、我方 3 人搶 2 個 Util：z 穩贏 ast、stl、blk、dd、tpm，穩輸 fg_pct、ft_pct、tp_pct、tov；
+    pts 原本 50%、reb 原本必輸。x 上場時 pts 勝率約 0.70；y 上場時 reb 勝率約 0.30。"""
+    per_game = {"z": stats(ast=20, stl=20, blk=20, dd=20, tpm=20, tpa=100, tov=20, pts=10),
+                "x": stats(pts=0.9), "y": stats(reb=5.1),
+                "b": stats(pts=10, reb=6, fgm=20, fga=20, ftm=50, fta=50)}
+    scheduled = {d: set() for d in DAYS} | {DAYS[6]: {"z", "x", "y", "b"}}
+    inp = make({"A": ["z", "x", "y"], "B": ["b"]}, per_game, as_of=DAYS[5], scheduled=scheduled,
+               rank={"z": 0.0, "y": 1.0, "x": 2.0, "b": 3.0})
+    return replace(inp, eligibility={"z": eligible(""), "x": eligible(""), "y": eligible(""), "b": eligible(ANY)})
+
+
+def test_recommendation_maximises_week_win_prob_not_expected_wins():
+    inp = pivot_league()
+    theirs = weekly.Totals(np.zeros(S), inp.per_game["b"], 0, 1)
+
+    def objective(starters):
+        return weekly.objective(
+            inp, weekly.Totals(np.zeros(S), sum(inp.per_game[p] for p in starters), 0, len(starters)), theirs)
+
+    (w_x, e_x), (w_y, e_y) = objective(["z", "x"]), objective(["z", "y"])
+    assert w_x > w_y and e_x < e_y  # 讓 x 上場 W 較高、讓 y 上場 E 較高
+    a = team(weekly.compute(inp), "A")
+    assert a.lineup[DAYS[6]] == {"z": "Util", "x": "Util", "y": "BN"}
+    assert a.win_prob_week == pytest.approx(w_x) and a.expected_wins == pytest.approx(e_x)
+
+
+def test_recommendation_falls_back_to_expected_wins_when_week_is_locked():
+    # 我方穩贏 6 類（W ＝ 1，不論誰上場）：W 同分時依 E，排名最高但只會增加失誤的 tov 坐板凳
+    mine = [f"a{i}" for i in range(10)] + ["tov"]
+    per_game = {p: stats(pts=20, reb=20, ast=20, stl=20, blk=20, dd=20) for p in mine[:-1]} | {"tov": stats(tov=10),
+                                                                                               "b": stats()}
+    rank = {"tov": 0.0} | {p: float(i + 1) for i, p in enumerate(mine[:-1] + ["b"])}
+    a = team(weekly.compute(make({"A": mine, "B": ["b"]}, per_game, rank=rank)), "A")
+    assert a.win_prob_week == 1.0
+    assert all(a.lineup[d]["tov"] == "BN" for d in DAYS)
 
 
 def test_opponent_lineup_is_by_value_in_my_perspective():
@@ -166,7 +207,8 @@ def test_opponent_lineup_is_by_value_in_my_perspective():
 def test_team_without_opponent_only_gets_lineup():
     inp = make({"A": ["a"], "B": ["b"]}, {"a": stats(pts=10), "b": stats(pts=10)}, opponents={}, free_agents=["f"])
     a = team(weekly.compute(inp), "A")
-    assert a.opponent is None and a.win_probs is None and a.expected_wins is None and not a.recommended
+    assert a.opponent is None and a.win_probs is None and a.win_prob_week is None and a.expected_wins is None
+    assert not a.recommended
     assert a.streams.empty and a.remaining == 7
 
 
@@ -192,7 +234,7 @@ def test_build_inputs_from_frames():
                    game("a", BEFORE, 2027, pts=50)])
     adjustments = pd.DataFrame({"return_date": [DAYS[4], None], "minutes": [None, 20.0]}, index=["f", "b"])
     inp = weekly.build_inputs(week, DAYS[1], league, {"A": "B", "B": "A"}, proj, values, players, schedule, games,
-                              adjustments, np.full(C, 2.0))
+                              adjustments, np.full(C, 2.0), 1.0)
     assert inp.days == DAYS and inp.teams == {"A": ["a"], "B": ["b"]}
     assert inp.per_game["a"][STAT_COLUMNS.index("dd")] == 0.25
     assert inp.rank == {"a": 2.0, "b": 1.0, "f": 3.0}
@@ -206,6 +248,27 @@ def test_build_inputs_from_frames():
     assert inp.out_until == {"f": DAYS[4]} and not inp.available("f", DAYS[3]) and inp.available("f", DAYS[4])
     assert inp.pct["fg_pct"] == pytest.approx(0.4)  # IL 的 hurt 不計入聯盟命中率
     assert inp.free_agents == ["f"] and inp.tau2.tolist() == [2.0] * C
+    # as_of（DAYS[1]）已有 b 的 DNP 紀錄，視為已發生：剩 DAYS[2:] 5 天，f ＝ 5/7，k_W ＝ k* × (1 + 1.0 × f²)
+    assert inp.week_tau2 == pytest.approx(np.full(C, 2.0 * (1 + (5 / 7) ** 2)))
+
+
+def test_remaining_fraction_counts_days_not_yet_played():
+    assert weekly.remaining_fraction(DAYS, BEFORE, False) == 1.0          # 週初（as_of 在本週之前）
+    assert weekly.remaining_fraction(DAYS, DAYS[2], False) == 5 / 7       # as_of 當天還沒有逐場紀錄：算未發生
+    assert weekly.remaining_fraction(DAYS, DAYS[2], True) == 4 / 7        # as_of 當天已有紀錄：算已發生
+    assert weekly.remaining_fraction(DAYS, DAYS[5], True) == 1 / 7        # 最後一天開始前
+
+
+def test_week_win_prob_uses_week_scale_but_categories_keep_k():
+    per_game = {"a": stats(pts=12, reb=6), "b": stats(pts=10, reb=5)}
+    narrow = make({"A": ["a"], "B": ["b"]}, per_game)
+    wide = replace(narrow, week_tau2=np.full(C, 4.0))
+    n, w = team(weekly.compute(narrow), "A"), team(weekly.compute(wide), "A")
+    assert w.win_probs.tolist() == n.win_probs.tolist() and w.expected_wins == n.expected_wins  # 各類勝率、E 用 k*
+    mine = weekly.Totals(np.zeros(S), 7 * per_game["a"], 0, 7)
+    theirs = weekly.Totals(np.zeros(S), 7 * per_game["b"], 0, 7)
+    assert w.win_prob_week == week_win_prob(weekly.category_probs(replace(narrow, tau2=np.full(C, 4.0)), mine, theirs))
+    assert 0.5 < w.win_prob_week < n.win_prob_week  # k_W 較大：W 往 0.5 靠
 
 
 def stream_league(free_agents: dict[str, np.ndarray], **kw) -> weekly.WeekInputs:
@@ -218,7 +281,7 @@ def test_streams_rank_clearly_better_free_agent_first():
     inp = stream_league({"star": stats(pts=40, reb=15), "ok": stats(pts=15, reb=6), "bad": stats(pts=1)})
     out = team(weekly.compute(inp), "A").streams
     assert list(out.columns) == weekly.STREAM_COLUMNS
-    assert out["add"].tolist() == ["star", "ok"]  # bad 的 ΔE ≤ 0 不列
+    assert out["add"].tolist() == ["star", "ok"]  # bad 的 ΔW ≤ 0 不列
     first = out.iloc[0]
     assert first["drop"] == "weak" and first["add_games"] == 7 and first["delta"] > out.iloc[1]["delta"] > 0
     assert first["gain_cat"] in ("pts", "reb") and first["loss_cat"] is None
@@ -272,25 +335,29 @@ def test_gain_from_dropping_alone_is_not_credited_to_free_agent():
 
 
 def test_delta_is_best_signing_minus_best_move_without_signing():
-    # ΔE ＝ 簽 f 丟 p* 的 E − max(不動、只丟任一人) 的 E；p* 使簽 f 後 E 最大
-    inp = drop_league({"star": stats(pts=40, reb=15)}, tau2=30.0)
+    # ΔW ＝ W(簽 f 丟 p*) − max(W 不動, max_p W(只丟 p))；p* 使簽 f 後 W 最大（W 相同時 E 較高）
+    inp = drop_league({"star": stats(pts=40, reb=15)}, tau2=30.0, week_tau2=60.0)  # W 用 k_W、其餘用 k*
     out = team(weekly.compute(inp), "A").streams
     assert out["add"].tolist() == ["star"]
     row = out.iloc[0]
     mine = inp.teams["A"]
     theirs = weekly.Totals(np.zeros(S), 7 * sum(inp.per_game[p] for p in inp.teams["B"]), 0, 28)
 
-    def probs(starters):  # 不到 10 人：每天全部先發
-        return weekly.category_probs(inp, weekly.Totals(np.zeros(S), 7 * sum(inp.per_game[p] for p in starters), 0,
-                                                        7 * len(starters)), theirs)
+    def probs(starters, scale):  # 不到 10 人：每天全部先發
+        return weekly.category_probs(replace(inp, tau2=np.full(C, scale)), weekly.Totals(
+            np.zeros(S), 7 * sum(inp.per_game[p] for p in starters), 0, 7 * len(starters)), theirs)
 
-    signed = {p: probs([q for q in mine if q != p] + ["star"]) for p in mine}
-    best = max(mine, key=lambda p: signed[p].sum())
-    without = [probs(mine)] + [probs([q for q in mine if q != p]) for p in mine]
-    baseline = max(without, key=lambda v: v.sum())
-    assert baseline.sum() > without[0].sum()  # 只丟 bad 就比不動好
-    change = signed[best] - baseline
-    assert row["drop"] == best and row["delta"] == pytest.approx(change.sum())
+    def key(starters):
+        return week_win_prob(probs(starters, 60.0)), probs(starters, 30.0).sum()
+
+    signed = {p: [q for q in mine if q != p] + ["star"] for p in mine}
+    best = max(mine, key=lambda p: key(signed[p]))
+    without = [mine] + [[q for q in mine if q != p] for p in mine]
+    baseline = max(without, key=key)
+    assert key(baseline)[0] > key(without[0])[0]  # 只丟 bad 就比不動好
+    change = probs(signed[best], 30.0) - probs(baseline, 30.0)
+    assert row["drop"] == best
+    assert row["delta"] == pytest.approx(key(signed[best])[0] - key(baseline)[0])
     assert row["gain_cat"] == CATEGORIES[int(change.argmax())]
     assert row["loss_cat"] == (CATEGORIES[int(change.argmin())] if change.min() < 0 else None)
 
@@ -299,3 +366,35 @@ def test_free_agent_cut_by_rough_step_is_not_listed(monkeypatch):
     monkeypatch.setattr(weekly, "STREAM_SHORTLIST", 1)
     inp = stream_league({"star": stats(pts=40, reb=15), "ok": stats(pts=15, reb=6)})
     assert team(weekly.compute(inp), "A").streams["add"].tolist() == ["star"]
+
+
+def test_locked_week_has_no_streams():
+    # 我方穩贏 6 類、W ＝ 1：shooter 能把 tpm 從 50% 拉高（E 上升），但 W 不會再變高，不列
+    mine = ["a0", "a1", "a2"]
+    per_game = {p: stats(pts=20, reb=20, ast=20, stl=20, blk=20, dd=20) for p in mine} | {
+        "b0": stats(), "shooter": stats(tpm=5, tpa=10)}
+    inp = make({"A": mine, "B": ["b0"]}, per_game, free_agents=["shooter"])
+    a = team(weekly.compute(inp), "A")
+    assert a.win_prob_week == 1.0 and a.streams.empty
+
+
+def test_stream_below_minimum_delta_is_not_listed(monkeypatch):
+    # ΔW 為正但低於 STREAM_MIN_DELTA 的自由球員不列
+    inp = stream_league({"star": stats(pts=40, reb=15), "ok": stats(pts=15, reb=6)})
+    out = team(weekly.compute(inp), "A").streams
+    assert out["add"].tolist() == ["star", "ok"]
+    ok_delta = out.iloc[1]["delta"]
+    assert 0 < ok_delta < out.iloc[0]["delta"]
+    monkeypatch.setattr(weekly, "STREAM_MIN_DELTA", ok_delta + 1e-9)
+    assert team(weekly.compute(inp), "A").streams["add"].tolist() == ["star"]
+
+
+def test_stream_delta_exactly_at_minimum_is_kept(monkeypatch):
+    # ΔW 是兩個已四捨五入的 W 相減：0.051 − 0.05 ＝ 0.000999…（浮點），須再四捨五入，剛好等於門檻時才不會被排除
+    assert 0.051 - 0.05 < 0.001
+    inp = stream_league({"star": stats(pts=40, reb=15)})
+    pts = STAT_COLUMNS.index("pts")
+    real = weekly.objective
+    monkeypatch.setattr(weekly, "objective", lambda i, a, b: (0.051 if a.future[pts] > 300 else 0.05, real(i, a, b)[1]))
+    out = team(weekly.compute(inp), "A").streams
+    assert out["add"].tolist() == ["star"] and out.iloc[0]["delta"] == 0.001

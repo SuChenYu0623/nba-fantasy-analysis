@@ -9,7 +9,8 @@
   },
   "matchup": {
     "report": "docs/backtests/2026-10-04-matchup-calibration.md",
-    "variance_scale": 2.5
+    "variance_scale": 2.5,
+    "week_spread": 0.5
   },
   "moves": {
     "report": "docs/backtests/2026-10-03-moves-calibration.md",

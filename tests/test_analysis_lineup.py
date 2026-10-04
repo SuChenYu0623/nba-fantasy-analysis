@@ -48,7 +48,7 @@ def test_trim_removes_players_whose_removal_costs_least():
     elig = {f"p{i}": lu.eligible(ALL) for i in range(12)}
     value = {f"p{i}": float(i) for i in range(12)}
     sizes = []
-    placed = lu.trim(list(elig), elig, lambda s: sizes.append(len(s)) or sum(value[p] for p in s))
+    placed = lu.trim(list(elig), elig, lambda s: sizes.append(len(s)) or (sum(value[p] for p in s), 0.0))
     assert set(placed) == {f"p{i}" for i in range(2, 12)}
     assert sizes[0] == 11  # 每次評分的是移除一人後的名單
 
@@ -57,10 +57,21 @@ def test_trim_never_drops_a_player_needed_to_fill_slots():
     # c0 價值最低，但他是唯一能打 C 的人：移除他會讓可上場人數從 6 降到 5
     elig = {"c0": lu.eligible("C")} | {f"g{i}": lu.eligible("PG,SG") for i in range(10)}
     value = {"c0": 0.0} | {f"g{i}": float(i + 1) for i in range(10)}
-    placed = lu.trim(list(elig), elig, lambda s: sum(value[p] for p in s))
+    placed = lu.trim(list(elig), elig, lambda s: (sum(value[p] for p in s), 0.0))
     assert set(placed) == {"c0", "g5", "g6", "g7", "g8", "g9"}
 
 
 def test_trim_without_excess_places_everyone():
     elig = {f"p{i}": lu.eligible(ALL) for i in range(3)}
-    assert set(lu.trim(list(elig), elig, lambda s: 0.0)) == set(elig)
+    assert set(lu.trim(list(elig), elig, lambda s: (0.0, 0.0))) == set(elig)
+
+
+def test_trim_compares_first_score_then_second():
+    # 第一個分數（W）優先；W 相同時才看第二個分數（E）
+    elig = {p: lu.eligible(ALL) for p in ("w", "e", *(f"p{i}" for i in range(9)))}
+    first = {"w": 1.0, "e": 0.0} | {f"p{i}": 0.0 for i in range(9)}
+    second = {"w": 0.0, "e": 5.0} | {f"p{i}": 1.0 for i in range(9)}
+    placed = lu.trim(list(elig), elig, lambda s: (sum(first[p] for p in s), sum(second[p] for p in s)))
+    assert "w" in placed and "e" in placed and len(placed) == 10
+    tie = lu.trim(list(elig), elig, lambda s: (0.0, sum(second[p] for p in s)))
+    assert "w" not in tie and "e" in tie

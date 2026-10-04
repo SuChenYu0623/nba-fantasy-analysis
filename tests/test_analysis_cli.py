@@ -176,14 +176,20 @@ def test_backtest_matchup_exit_code_follows_pass(monkeypatch, conn, tmp_path):
     use_db(monkeypatch, conn, tmp_path)
     monkeypatch.setattr(cli, "PARAMS_PATH", tmp_path / "params.json")
     (tmp_path / "params.json").write_text("{}")
-    outcome = {"passed": False}
-    monkeypatch.setattr(cli, "run_backtest_matchup",
-                        lambda *a: ({"variance_scale": 3.0}, outcome["passed"], tmp_path / "r.md"))
+    outcome = {"category": False, "week": True}
+    monkeypatch.setattr(cli, "run_backtest_matchup", lambda *a: (
+        {"variance_scale": 3.0, "week_spread": 1.0, "category_passed": outcome["category"],
+         "week_passed": outcome["week"]},
+        outcome["category"] and outcome["week"], tmp_path / "r.md"))
     failed = runner.invoke(cli.app, ["backtest-matchup"])
     assert failed.exit_code == 1 and "對戰勝率校準明顯偏差；params.json 未更新" in failed.output
-    outcome["passed"] = True
+    outcome.update(category=True, week=False)
+    week_failed = runner.invoke(cli.app, ["backtest-matchup"])
+    assert week_failed.exit_code == 1
+    assert "類別勝率通過，但本週勝率明顯偏差（k = 3.0，a = 1.0）；params.json 未更新" in week_failed.output
+    outcome["week"] = True
     ok = runner.invoke(cli.app, ["backtest-matchup"])
-    assert ok.exit_code == 0 and "已更新 matchup 區塊（variance_scale = 3.0）" in ok.output
+    assert ok.exit_code == 0 and "已更新 matchup 區塊（variance_scale = 3.0，week_spread = 1.0）" in ok.output
 
 
 def test_inseason_command_reports_missing_params_cleanly(monkeypatch, conn, tmp_path):
@@ -231,8 +237,9 @@ def test_matchup_command_prints_summary(monkeypatch, conn, tmp_path):
     assert seen["season"] == 2027 and seen["as_of"] == date(2026, 11, 2)
     assert seen["paths"] == (cli.PARAMS_PATH, cli.ROSTERS_PATH, cli.LEAGUE_PATH, cli.WEEKS_PATH, cli.SCHEDULE_PATH,
                              cli.INSEASON_ADJUSTMENTS_PATH)
-    assert "A vs B：預期勝類數 6.60 : 4.40" in result.output and "2026-11-03 先發：Util Alpha" in result.output
-    assert "1. 簽 Free（剩 3 場）丟 a2：ΔE +0.400，改善 pts，變差 —" in result.output
+    assert "A vs B：本週勝率 75%（領先 11 · 拉鋸 0 · 落後 0）" in result.output
+    assert "2026-11-03 先發：Util Alpha" in result.output
+    assert "1. 簽 Free（剩 3 場）丟 a2：本週勝率 +40.0%，改善 pts，變差 —" in result.output
     assert result.output.rstrip().endswith("wrote matchup for season 2027 week 3")
 
 
