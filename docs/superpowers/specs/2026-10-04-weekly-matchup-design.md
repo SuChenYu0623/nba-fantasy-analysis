@@ -1,7 +1,7 @@
 # 每週對戰與先發安排（子專案 D）— 設計文件
 
 - 日期：2026-10-04
-- 狀態：已實作
+- 狀態：已實作；2026-10-04 起 §4.3、§4.4、§4.5、§6.1、§6.3 的目標函數與呈現改依 `2026-10-04-matchup-win-probability-design.md`
 - 範圍：分析引擎 4 個子專案中的 D（見 `2026-10-03-preseason-valuation-design.md` §1.1），跨三個 repo：
   - `nba-fantasy-analysis`：聯盟週曆與賽程、對戰計算、校準回測、寫入資料庫、`nba update` 自動執行。
   - `nba-fantasy-api`：新增只讀 endpoint。
