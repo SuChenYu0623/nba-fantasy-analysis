@@ -44,7 +44,7 @@
 - 使用該季預測（有 B 快照時用最新快照，否則用 A；規則同 C）、該季的 τ²，以及 `params.json` `matchup` 區塊的 k 與 week_spread。週初的 k_W ＝ k × (1 + a)。
 - 模擬方法，以固定種子重複多次：
   1. 從估值前 200 名中抽兩隊、各 13 人。
-  2. 在 A 隊名次 100–220 的球員中隨機挑一人 o，再從名次 90–230、不在兩隊名單上的球員中挑 q，用 q 換掉 o。
+  2. 在 A 隊名次 100–200 的球員中隨機挑一人 o（A 隊只從前 200 名抽），再從名次 90–230、不在兩隊名單上的球員中挑 q，用 q 換掉 o。
   3. 記錄兩人的分數差 |Δ| 和本週勝率的變化 |ΔW|。本週勝率用 D 的 `week_win_prob`，各類週量由 `weekly_expectation` 加 `contributions` 算出。
 - 依 |Δ| 分組，計算各組 |ΔW| 的平均，取平均達到 1%（`REPLACEMENT_WIN_IMPACT = 0.01`）的 |Δ| 作為 δ。各組之間用線性插值；平均值不隨 |Δ| 遞增時，報告中寫明。
 - 校準結果寫入 `params.json` 的 `valuation.replacement_delta`，其他區塊保留。報告寫到 `docs/backtests/YYYY-MM-DD-replacement-band.md`，內容包含分組表、δ、替補線，以及對應的名次範圍。

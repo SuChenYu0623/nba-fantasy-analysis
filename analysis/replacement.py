@@ -116,7 +116,7 @@ def render_report(cal: Calibration, band: dict, *, season: int, source: str, met
         f"- 季別：{season}；預測來源：{source}；估值方法：{method}；週數：{weeks}",
         f"- 本週勝率用週初的 k_W ＝ k × (1 + a) ＝ {k} × (1 + {spread}) ＝ {week_scale(k, spread, 1.0):.4f}",
         f"- 模擬（種子 {SEED}）：{LEAGUES} 個聯盟，每個聯盟從估值前 {DRAW_TOP} 名抽兩隊各 {TEAM_SIZE} 人；"
-        f"A 隊名次 {OUT_RANKS[0]}–{OUT_RANKS[1]} 的球員中隨機挑一人換出，換入者從名次 {IN_RANKS[0]}–{IN_RANKS[1]}、"
+        f"A 隊名次 {OUT_RANKS[0]}–{min(OUT_RANKS[1], DRAW_TOP)} 的球員中隨機挑一人換出，換入者從名次 {IN_RANKS[0]}–{IN_RANKS[1]}、"
         f"不在兩隊名單上的球員中抽 {SWAPS} 人；共 {cal.samples} 筆，其中 {int(cal.table['n'].sum())} 筆落在下表分組內"
         f"（|Δ| ＝ 0 或 > {BIN_EDGES[-1]:g} 的不計）",
         "## 依分數差分組（|Δ| 為兩人總分差，|ΔW| 為本週勝率變化的絕對值）",

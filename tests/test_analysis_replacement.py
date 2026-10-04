@@ -123,7 +123,7 @@ def test_run_writes_delta_and_report_keeping_other_blocks(env):
     assert band == rep.band_ranks(seen["totals"], 0.5)
     text = report.read_text()
     for part in ("# 同級區間 δ 校準報告", "A 季前預測（2027 季）", "δ ＝ 0.5000", "沒有隨 |Δ| 遞增",
-                 f"同級區間（$1）：第 {band['above'] + 1}–{band['band_last']} 名"):
+                 f"同級區間（$1）：第 {band['above'] + 1}–{band['band_last']} 名", "A 隊名次 100–200"):
         assert part in text
 
 
