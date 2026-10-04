@@ -1,4 +1,5 @@
-"""每週對戰勝率校準（D spec §7）：隨機聯盟 × 歷史逐日資料，於週初與第 4 天開始前檢查勝率，選 D 的波動倍數 k。"""
+"""每週對戰勝率校準（D spec §7）：隨機聯盟 × 歷史逐日資料，於週初與第 4 天開始前檢查勝率，選 D 的波動倍數 k；
+另以同一個 k 檢查本週勝率（amendment spec §3.4）。"""
 import json
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -12,8 +13,9 @@ from analysis import data as wh
 from analysis.backtest import BACKTEST_TARGETS, _table
 from analysis.backtest_moves import (K_GRID, LEAGUES, MAX_GAP, MIN_BIN, POOL_TOP, ROSTER_SIZE, SEED, TEAMS, _best_k,
                                      _brier, _probs, calibration, outcomes)
-from analysis.categories import STAT_COLUMNS
+from analysis.categories import CATEGORIES, STAT_COLUMNS
 from analysis.lineup import by_value, eligible
+from analysis.matchup import week_win_prob
 from analysis.projection import TRAIN_SEASONS, ProjectionParams, primary_positions, project
 from analysis.valuation import add_per_game, value_players, weekly_variance
 from analysis.weekly import game_variance, league_pct, linear
@@ -73,7 +75,8 @@ def season_inputs(games: pd.DataFrame, bios: pd.DataFrame, opener: date, season:
 
 def league_samples(season: SeasonInputs, rng: np.random.Generator) -> dict[int, tuple[np.ndarray, np.ndarray]]:
     """一個隨機聯盟（TEAMS 隊 × ROSTER_SIZE 人，自 ranked 不重複抽）：每週隨機配對，雙方陣容依價值排。
-    回傳每個檢查點的 (z, 實際結果)，z ＝ (μ_A − μ_B) / √((n_A + n_B)·τ²_game)（k = 1）。只計雙方當週都有先發場次的配對。"""
+    回傳每個檢查點的 (z, 實際結果)，形狀皆為 (配對數, 11 類)；z ＝ (μ_A − μ_B) / √((n_A + n_B)·τ²_game)（k = 1）。
+    只計雙方當週都有先發場次的配對。"""
     picks = rng.choice(np.asarray(season.ranked), TEAMS * ROSTER_SIZE, replace=False)
     rosters = [list(r) for r in picks.reshape(TEAMS, ROSTER_SIZE)]
     pct = league_pct(season.stats, season.games, [p for p in picks if p in season.stats.index])
@@ -115,20 +118,35 @@ def league_samples(season: SeasonInputs, rng: np.random.Generator) -> dict[int, 
             diff = x[a] - x[b]
             sd = np.sqrt((n[a] + n[b])[:, None] * season.tau2[None, :])
             z = np.divide(diff, sd, out=np.zeros(diff.shape), where=sd > 0)
-            zs[c].append(z[valid].ravel())
-            results[c].append(actual[valid].ravel())
+            zs[c].append(z[valid])
+            results[c].append(actual[valid])
     return {c: (np.concatenate(zs[c]), np.concatenate(results[c])) for c in CHECKPOINTS}
 
 
-def _pool(samples: dict, seasons, checkpoints=CHECKPOINTS) -> tuple[np.ndarray, np.ndarray]:
+def _stack(samples: dict, seasons, checkpoints=CHECKPOINTS) -> tuple[np.ndarray, np.ndarray]:
+    """(z, 實際結果)，每列一組配對 × 11 類。"""
     return (np.concatenate([samples[t][c][0] for t in seasons for c in checkpoints]),
             np.concatenate([samples[t][c][1] for t in seasons for c in checkpoints]))
+
+
+def _pool(samples: dict, seasons, checkpoints=CHECKPOINTS) -> tuple[np.ndarray, np.ndarray]:
+    """類別層級的樣本：每組配對 × 每類一筆。"""
+    z, actual = _stack(samples, seasons, checkpoints)
+    return z.ravel(), actual.ravel()
+
+
+def week_outcomes(actual: np.ndarray) -> np.ndarray:
+    """(..., 11 類) 實際結果 → 該週勝負（amendment spec §3.4）：贏的類別多於輸的記 1，少於記 0，相同記 0.5。"""
+    won, lost = (actual == 1.0).sum(axis=-1), (actual == 0.0).sum(axis=-1)
+    return np.where(won > lost, 1.0, np.where(won < lost, 0.0, 0.5))
 
 
 def run_backtest_matchup(conn, report_dir: Path, params_path: Path, run_date: date, targets=BACKTEST_TARGETS,
                          leagues: int | None = None) -> tuple[dict, bool, Path]:
     """指標、k 選法、跨季檢查與通過條件同 C §6（K_GRID 相同），兩個檢查點池化選 k，並分檢查點列出 Brier 與 10 分位校準。
-    通過時把 matchup 區塊合併寫入 params.json；未通過不動。"""
+    本週勝率（amendment spec §3.4）：以 k* 算每組配對的 W，逐檢查點（所有季池化）與該週實際勝負比對，明顯偏差的判定同類別層級；
+    不影響 k 的選法。類別層級與本週勝率都通過時才把 matchup 區塊合併寫入 params.json；任一未通過不動。
+    回傳 (摘要, 兩者皆通過, 報告路徑)；摘要的 category_passed／week_passed 分別記錄兩項判定。"""
     leagues = LEAGUES if leagues is None else leagues
     raw = json.loads(params_path.read_text())
     params = ProjectionParams(**raw["projection"])
@@ -165,12 +183,21 @@ def run_backtest_matchup(conn, report_dir: Path, params_path: Path, run_date: da
         ct, cb, cbase, _ = calibration(_probs(z, k_star), a)
         sections += [f"## 檢查點：{CHECKPOINT_NAMES[c]}（k* ＝ {k_star}；樣本數 {len(z)}；Brier {cb:.4f}；基準 Brier {cbase:.4f}）",
                      _table(ct)]
-    passed = bool(pooled_ok and cross_ok)
+    category_ok = bool(pooled_ok and cross_ok)
+    week_sections, week_ok = [], True
+    for c in CHECKPOINTS:
+        z, a = _stack(samples, targets, [c])
+        wt, wb, wbase, wpass = calibration(week_win_prob(_probs(z, k_star)), week_outcomes(a))
+        week_sections += [f"## 本週勝率：{CHECKPOINT_NAMES[c]}（k* ＝ {k_star}；樣本數 {len(z)}；Brier {wb:.4f}；"
+                          f"基準 Brier {wbase:.4f}；{'通過' if wpass else '明顯偏差'}）", _table(wt)]
+        week_ok &= wpass
+    passed = category_ok and week_ok
     report_path = report_dir / f"{run_date.isoformat()}-matchup-calibration.md"
     report_dir.mkdir(parents=True, exist_ok=True)
     report_path.write_text("\n\n".join([
         "# 每週對戰勝率校準報告",
-        "依 spec `docs/superpowers/specs/2026-10-04-weekly-matchup-design.md` §7 產生。",
+        "依 spec `docs/superpowers/specs/2026-10-04-weekly-matchup-design.md` §7 與 "
+        "`docs/superpowers/specs/2026-10-04-matchup-win-probability-design.md` §3.4 產生。",
         f"- 季別：{list(targets)}；每季 {leagues} 個隨機聯盟（{TEAMS} 隊 × {ROSTER_SIZE} 人，預測金額前 {POOL_TOP} 名），"
         f"每週隨機配對 {TEAMS // 2} 組；週次為 `mart.dim_fantasy_week`",
         "- 雙方陣容依每場排名排先發（最大匹配）；檢查點為週初與第 4 天開始前",
@@ -187,12 +214,22 @@ def run_backtest_matchup(conn, report_dir: Path, params_path: Path, run_date: da
         _table(table),
         f"## 對照：k ＝ 1 的 10 分位校準（Brier {brier1:.4f}；{'通過' if ok1 else '明顯偏差'}）",
         _table(table1),
+        "## 本週勝率檢查",
+        f"- 本週勝率 W ＝ P(贏的類別數 ≥ {len(CATEGORIES) // 2 + 1})，各類勝率 Φ(z / √k*) 視為獨立，以 Poisson-binomial 分布計算。",
+        "- 實際結果：該週贏的類別多於輸的記 1、少於記 0、相同記 0.5（平手的類別不算贏也不算輸）。",
+        "- 樣本為每組配對一筆，兩個檢查點分開、所有季池化；k 沿用上面以類別層級選出的 k*。",
+        *week_sections,
         f"## 判定：{'通過' if passed else '明顯偏差'}",
-        f"池化資料在 k* 下、且每季在跨季選出的 k 下，皆須無任一分位（樣本 ≥ {MIN_BIN}）差距超過 {MAX_GAP}，且 Brier 優於基準。",
+        f"- 類別層級：{'通過' if category_ok else '明顯偏差'}。池化資料在 k* 下、且每季在跨季選出的 k 下，"
+        f"皆須無任一分位（樣本 ≥ {MIN_BIN}）差距超過 {MAX_GAP}，且 Brier 優於基準。",
+        f"- 本週勝率：{'通過' if week_ok else '明顯偏差'}。每個檢查點皆須無任一分位（樣本 ≥ {MIN_BIN}）差距超過 {MAX_GAP}，"
+        "且 Brier 優於基準。",
+        *([] if passed else ["類別層級與本週勝率須都通過才寫入；任一未通過：params.json 未更新（沿用現有 k），"
+                             "停下由使用者決定（amendment spec §3.4）。"]),
     ]) + "\n")
     if passed:
         block = {"variance_scale": k_star, "report": str(report_path.relative_to(params_path.parent.parent))}
         params_path.write_text(json.dumps(raw | {"matchup": block}, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
     summary = {"variance_scale": k_star, "brier": brier, "baseline": base, "max_gap": float(table["gap"].max()),
-               "passed": passed}
+               "category_passed": category_ok, "week_passed": week_ok, "passed": passed}
     return summary, passed, report_path

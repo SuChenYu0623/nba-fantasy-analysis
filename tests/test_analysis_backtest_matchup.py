@@ -39,9 +39,11 @@ def test_league_samples_perfect_projection_beats_baseline(monkeypatch):
     out = bmx.league_samples(tiny_season(monkeypatch), np.random.default_rng(0))
     assert set(out) == set(bmx.CHECKPOINTS)
     for z, actual in out.values():
-        assert z.shape == actual.shape == (2 * 2 * C,)  # 2 週 × 2 組 × 11 類
+        assert z.shape == actual.shape == (2 * 2, C)  # 2 週 × 2 組，每組 11 類
         brier, base = np.mean((norm.cdf(z) - actual) ** 2), np.mean((0.5 - actual) ** 2)
         assert brier < base
+        week = bmx.week_outcomes(actual)
+        assert np.mean((bmx.week_win_prob(norm.cdf(z)) - week) ** 2) < np.mean((0.5 - week) ** 2)
 
 
 def test_checkpoint_after_three_days_uses_actual(monkeypatch):
@@ -83,6 +85,8 @@ def test_run_backtest_matchup_end_to_end(monkeypatch, tmp_path):
     assert report.name == "2026-10-04-matchup-calibration.md" and "週初（全部用預測）" in text and "第 4 天開始前" in text
     assert summary["variance_scale"] in bmx.K_GRID and summary["passed"] is passed
     assert ("matchup" in json.loads(params.read_text())) is passed
+    assert passed is (summary["category_passed"] and summary["week_passed"])
+    assert text.count("## 本週勝率：") == 2
 
 
 def _params(tmp_path):
@@ -105,11 +109,21 @@ def _stub(monkeypatch, sims):
     monkeypatch.setattr(bmx, "league_samples", lambda season, rng: next(it))
 
 
-def _overconfident(seed: int, n: int = 20000, true_k: float = 3.0):
-    """實際勝率 ＝ Φ(z / √true_k)：k = 1 時預測過度極端。"""
+def _overconfident(seed: int, n: int = 3000, true_k: float = 3.0, shared: bool = False):
+    """n 組配對 × 11 類，實際勝率 ＝ Φ(z / √true_k)：k = 1 時預測過度極端。
+    shared 為真時同一組配對的 11 類共用同一個亂數（類別完全正相關）：各類的勝率仍準，但本週勝負不再是獨立加總。"""
     rng = np.random.default_rng(seed)
-    z = rng.normal(0, 2.0, n)
-    return z, (rng.uniform(size=n) < norm.cdf(z / np.sqrt(true_k))).astype(float)
+    z = rng.normal(0, 2.0, (n, C))
+    u = rng.uniform(size=(n, 1) if shared else (n, C))
+    return z, (u < norm.cdf(z / np.sqrt(true_k))).astype(float)
+
+
+def test_week_outcomes_counts_wins_against_losses():
+    actual = np.array([[1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
+                       [1, 1, 1, 1, 1, 0.5, 0, 0, 0, 0, 0],
+                       [1, 1, 1, 1, 1, 0.5, 0.5, 0.5, 0, 0, 0],
+                       [1, 1, 1, 1, 0.5, 0.5, 0, 0, 0, 0, 0]], dtype=float)
+    assert bmx.week_outcomes(actual).tolist() == [1.0, 0.5, 1.0, 0.0]
 
 
 def test_run_backtest_matchup_picks_k_and_writes_block(monkeypatch, tmp_path):
@@ -124,15 +138,30 @@ def test_run_backtest_matchup_picks_k_and_writes_block(monkeypatch, tmp_path):
     assert saved["moves"] == {"variance_scale": 3.0, "report": "r.md"} and "projection" in saved
     text = report.read_text()
     assert "跨季檢查" in text and "k ＝ 1" in text and "池化" in text
-    assert text.count("## 檢查點：") == 2
+    assert text.count("## 檢查點：") == 2 and text.count("## 本週勝率：") == 2
+    assert summary["category_passed"] and summary["week_passed"] and "- 本週勝率：通過" in text
 
 
 def test_run_backtest_matchup_leaves_params_untouched_when_failing(monkeypatch, tmp_path):
     params = _params(tmp_path)
     before = params.read_text()
     rng = np.random.default_rng(5)
-    bad = (rng.normal(0, 2.0, 20000), (rng.uniform(size=20000) < 0.5).astype(float))  # z 與結果無關
+    bad = (rng.normal(0, 2.0, (3000, C)), (rng.uniform(size=(3000, C)) < 0.5).astype(float))  # z 與結果無關
     _stub(monkeypatch, [{0: bad, 3: bad}, {0: bad, 3: bad}])
     _, passed, _ = bmx.run_backtest_matchup(None, tmp_path / "docs" / "backtests", params, date(2026, 10, 4),
                                             (2025, 2026), leagues=1)
     assert not passed and params.read_text() == before
+
+
+def test_week_bias_fails_even_when_categories_pass(monkeypatch, tmp_path):
+    params = _params(tmp_path)
+    before = params.read_text()
+    _stub(monkeypatch, [{0: _overconfident(1, shared=True), 3: _overconfident(2, shared=True)},
+                        {0: _overconfident(3, shared=True), 3: _overconfident(4, shared=True)}])
+    summary, passed, report = bmx.run_backtest_matchup(None, tmp_path / "docs" / "backtests", params,
+                                                       date(2026, 10, 4), (2025, 2026), leagues=1)
+    assert summary["category_passed"] and not summary["week_passed"] and not passed
+    assert params.read_text() == before
+    text = report.read_text()
+    assert "## 判定：明顯偏差" in text and "- 類別層級：通過" in text and "- 本週勝率：明顯偏差" in text
+    assert "params.json 未更新" in text
