@@ -1,4 +1,8 @@
-"""第 2 層：估價（spec §5）。Z／G-score、替補等級、拍賣金額。"""
+"""第 2 層：估價（spec §5）。Z／G-score、替補等級、拍賣金額（金額公式依 2026-10-04-replacement-band-design.md §3）。"""
+import json
+import math
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -46,26 +50,40 @@ def _ranked(total: pd.Series) -> pd.Index:
     return pd.Index(order["player_id"], name="player_id")
 
 
-def auction_dollars(total_sorted: pd.Series, spots: int = ROSTER_SPOTS, budget: int = BUDGET) -> np.ndarray:
+def auction_dollars(total_sorted: pd.Series, spots: int = ROSTER_SPOTS, budget: int = BUDGET,
+                    delta: float = 0.0) -> np.ndarray:
+    """拍賣金額（replacement band spec §3）：v_N 為第 spots 名的總分，替補線 L ＝ v_N ＋ δ。
+    總分 > L：$1 ＋ (v − L) ÷ Σ(v − L) × (budget − spots)，Σ 只加總分 > L 的人；v_N − δ ≤ 總分 ≤ L：$1（含第 spots 名以後）；
+    其餘 $0。沒有人總分 > L 時，前 spots 名平分 budget − spots（與現行公式前 spots 名全部同分時的處理相同）。"""
+    if not math.isfinite(delta) or delta < 0:
+        raise ValueError(f"replacement delta must be a non-negative number, got {delta}")
     total = total_sorted.to_numpy(dtype=float)
-    var = np.clip(total[:spots] - total[spots - 1], 0, None)
-    dollars = np.zeros(len(total))
+    floor = total[spots - 1]
+    above = np.clip(total - (floor + delta), 0, None)
+    dollars = np.where(total >= floor - delta, 1.0, 0.0)
     extra = budget - spots
-    dollars[:spots] = 1 + (var / var.sum() * extra if var.sum() > 0 else extra / spots)
+    if above.sum() > 0:
+        dollars += above / above.sum() * extra
+    else:
+        dollars[:spots] += extra / spots
     return dollars
 
 
 def check_dollars(values: pd.DataFrame, spots: int = ROSTER_SPOTS, budget: int = BUDGET) -> None:
-    total = values["dollars"].sum()
+    """金額完整性（replacement band spec §3）：前 spots 名加總為 budget 且每人 ≥ $1；之後的名次只能是 $0 或 $1。"""
+    top = values["rank"] <= spots
+    total = values.loc[top, "dollars"].sum()
     if abs(total - budget) > 1e-6:
-        raise ValueError(f"dollars sum to {total:.4f}, expected {budget}")
-    paid = int((values["dollars"] >= 1).sum())
-    if paid != spots:
-        raise ValueError(f"{paid} players have >= $1, expected {spots}")
+        raise ValueError(f"top {spots} dollars sum to {total:.4f}, expected {budget}")
+    if int(top.sum()) != spots or (values.loc[top, "dollars"] < 1).any():
+        raise ValueError(f"every player ranked 1..{spots} must have >= $1")
+    if not values.loc[~top, "dollars"].isin([0.0, 1.0]).all():
+        raise ValueError(f"players ranked below {spots} must have $0 or $1")
 
 
 def value_players(proj: pd.DataFrame, weeks: int, method: str, tau2: dict[str, float] | None = None,
-                  spots: int = ROSTER_SPOTS, budget: int = BUDGET) -> pd.DataFrame:
+                  spots: int = ROSTER_SPOTS, budget: int = BUDGET, replacement_delta: float = 0.0) -> pd.DataFrame:
+    """排名與金額；replacement_delta 為同級區間 δ（只影響金額，不影響總分與排名）。"""
     if method not in ("z", "g"):
         raise ValueError(f"unknown method {method}")
     if method == "g" and tau2 is None:
@@ -87,7 +105,7 @@ def value_players(proj: pd.DataFrame, weeks: int, method: str, tau2: dict[str, f
     out = scores.loc[order].copy()
     out["total"] = total.loc[order]
     out["rank"] = np.arange(1, len(out) + 1)
-    out["dollars"] = auction_dollars(out["total"], spots, budget)
+    out["dollars"] = auction_dollars(out["total"], spots, budget, replacement_delta)
     out["method"] = method
     return out.reset_index()[VALUE_COLUMNS]
 
@@ -99,6 +117,21 @@ def add_per_game(values: pd.DataFrame, proj: pd.DataFrame, weeks: int, method: s
     per_game = value_players(proj.assign(games=float(weeks)), weeks, method, tau2).set_index("player_id")
     return values.assign(per_game_total=values["player_id"].map(per_game["total"]),
                          per_game_rank=values["player_id"].map(per_game["rank"]))
+
+
+def load_replacement_delta(path: Path) -> float | None:
+    """params.json 的 valuation.replacement_delta（replacement band spec §4–§5）；沒有這個鍵時為 None。
+    呼叫前須已確認檔案存在且有 valuation 區塊（load_params／load_inseason_params）。"""
+    block = json.loads(path.read_text())["valuation"]
+    if "replacement_delta" not in block:
+        return None
+    try:
+        delta = float(block["replacement_delta"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"params.json is invalid: {type(exc).__name__}: {exc}") from exc
+    if not math.isfinite(delta) or delta < 0:
+        raise ValueError("params.json is invalid: valuation.replacement_delta must be a non-negative number")
+    return delta
 
 
 def weekly_variance(player_weeks: pd.DataFrame, min_weeks: int = MIN_WEEKS) -> dict[str, float]:

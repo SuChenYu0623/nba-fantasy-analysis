@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -141,3 +143,90 @@ def test_zero_games_star_keeps_per_game_rank():
     values = va.add_per_game(va.value_players(p, 25, "g", tau2), p, 25, "g", tau2).set_index("player_id")
     assert values.loc["p000", "rank"] > 156 and values.loc["p000", "dollars"] == 0
     assert values.loc["p000", "per_game_rank"] == 1
+
+
+def _old_auction_dollars(total_sorted, spots=156, budget=2400):
+    """2026-10-04 之前的公式（替補線固定在第 spots 名），用來確認 δ ＝ 0 時結果不變。"""
+    total = total_sorted.to_numpy(dtype=float)
+    var = np.clip(total[:spots] - total[spots - 1], 0, None)
+    dollars = np.zeros(len(total))
+    extra = budget - spots
+    dollars[:spots] = 1 + (var / var.sum() * extra if var.sum() > 0 else extra / spots)
+    return dollars
+
+
+def test_zero_delta_matches_previous_formula():
+    total = va.value_players(proj(), 25, "z")["total"]
+    np.testing.assert_array_equal(va.auction_dollars(total, delta=0.0), _old_auction_dollars(total))
+
+
+def test_replacement_band_hand_example():
+    # 第 4 名 4.5、δ ＝ 0.5：替補線 5.0、同級下限 4.0；超過替補線的 5、2 分攤 11 − 4 ＝ 7
+    total = pd.Series([10.0, 7.0, 5.0, 4.5, 4.2, 3.0])
+    dollars = va.auction_dollars(total, spots=4, budget=11, delta=0.5)
+    np.testing.assert_allclose(dollars, [6.0, 3.0, 1.0, 1.0, 1.0, 0.0])
+    assert dollars[:4].sum() == pytest.approx(11)
+
+
+def test_band_boundaries_are_inclusive():
+    # 剛好等於替補線 L（5.0）與同級下限（4.0）的人都是 $1
+    total = pd.Series([10.0, 5.0, 4.5, 4.5, 4.0, 3.999])
+    dollars = va.auction_dollars(total, spots=3, budget=8, delta=0.5)
+    np.testing.assert_allclose(dollars, [6.0, 1.0, 1.0, 1.0, 1.0, 0.0])
+
+
+def test_delta_wider_than_spread_splits_extra_evenly():
+    # 沒有人高於替補線：前 spots 名平分 budget − spots，不除以 0
+    dollars = va.auction_dollars(pd.Series([3.0, 2.0, 1.0, 0.0]), spots=2, budget=6, delta=5.0)
+    np.testing.assert_allclose(dollars, [3.0, 3.0, 1.0, 1.0])
+
+
+@pytest.mark.parametrize("delta", [-0.1, float("nan"), float("inf")])
+def test_auction_dollars_rejects_bad_delta(delta):
+    with pytest.raises(ValueError, match="non-negative"):
+        va.auction_dollars(pd.Series([3.0, 2.0, 1.0]), spots=2, budget=4, delta=delta)
+
+
+def test_value_players_with_delta_pays_band_beyond_spots():
+    values = va.value_players(proj(), 25, "z", replacement_delta=0.8)
+    va.check_dollars(values)
+    top = values[values["rank"] <= 156]
+    assert top["dollars"].sum() == pytest.approx(2400)
+    assert (top["dollars"] >= 1).all()
+    v_n = values.loc[values["rank"] == 156, "total"].iloc[0]
+    band = values[(values["total"] >= v_n - 0.8) & (values["total"] <= v_n + 0.8)]
+    assert (band["dollars"] == 1.0).all() and (band["rank"] > 156).any()
+    assert (values.loc[values["total"] < v_n - 0.8, "dollars"] == 0).all()
+    assert values["dollars"].is_monotonic_decreasing
+    plain = va.value_players(proj(), 25, "z")
+    assert values["dollars"].iloc[0] > plain["dollars"].iloc[0]
+    pd.testing.assert_series_equal(values["total"], plain["total"])
+
+
+def test_check_dollars_rules():
+    values = va.value_players(proj(), 25, "z", replacement_delta=0.8)
+    below = values["rank"] > 156
+    bad = values.copy()
+    bad.loc[bad.index[below][0], "dollars"] = 0.5
+    with pytest.raises(ValueError, match="\\$0 or \\$1"):
+        va.check_dollars(bad)
+    bad = values.copy()
+    shift = bad.loc[155, "dollars"] - 0.5  # 第 156 名降到 $0.5，差額給第 1 名：加總仍為 2400
+    bad.loc[155, "dollars"] = 0.5
+    bad.loc[0, "dollars"] += shift
+    with pytest.raises(ValueError, match=">= \\$1"):
+        va.check_dollars(bad)
+
+
+def test_load_replacement_delta(tmp_path):
+    path = tmp_path / "params.json"
+    path.write_text(json.dumps({"valuation": {"method": "g"}}))
+    assert va.load_replacement_delta(path) is None
+    path.write_text(json.dumps({"valuation": {"method": "g", "replacement_delta": 0.8}}))
+    assert va.load_replacement_delta(path) == 0.8
+    path.write_text(json.dumps({"valuation": {"method": "g", "replacement_delta": 0}}))
+    assert va.load_replacement_delta(path) == 0.0
+    for bad in (-0.1, "x", None, "NaN"):
+        path.write_text(json.dumps({"valuation": {"method": "g", "replacement_delta": bad}}))
+        with pytest.raises(ValueError, match="params.json is invalid"):
+            va.load_replacement_delta(path)
