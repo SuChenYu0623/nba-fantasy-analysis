@@ -29,6 +29,24 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 每次執行都記錄在 `raw.ingest_run`；結束碼非 0 代表 `partial` 或 `failed`，錯誤明細在該表的 `errors` 欄位。`nba update` 的季中快照結果（寫入或略過的原因）記在 `args.inseason`；waiver 與交易建議的結果記在 `args.moves`，寫入時 `counts.moves_run` 為 12（每隊一組）。`league/rosters.csv`、`league/league.json`、`params.json` 的 `moves` 區塊或該季預測不存在時略過建議，不算錯誤；季中快照略過或失敗時仍會重算建議（沒有快照就用季前預測）。
 本週對戰的結果記在 `args.matchup`，寫入時 `counts.matchup_run` 為 1；`league/weeks.csv`、`league/schedule.csv`、名單檔、`league.json`、`params.json` 的 `matchup` 區塊（含 `week_spread`）或該季預測不存在，或已過最後一週時略過，不算錯誤；季中快照或交易建議略過、失敗時仍會執行。
 
+## 每日排程（crontab）
+
+`scripts/daily_update.sh` 每天台灣時間 13:30 執行 `nba update`：先確認 `db` 容器在跑，輸出寫到 `logs/nba-update-YYYY-MM-DD.log`（保留 30 天）；結束碼非 0（含 Docker 沒開、`partial`）時跳 macOS 通知。13:30 配合 Yahoo「Daily – Tomorrow」約 15:00 的截止時間，跑完後還有時間看建議、排陣容。
+
+安裝（一次）：
+
+1. 系統設定 → 隱私權與安全性 → 完整磁碟取用權限，加入 `/usr/sbin/cron`（repo 在 `~/Desktop`，未授權時 log 會出現 `Operation not permitted`）。
+2. `crontab -e`，加入一行：
+
+   ```
+   30 13 * * * /Users/admin/Desktop/workRepo2/nba-fantasy-analysis/scripts/daily_update.sh
+   ```
+
+- 手動執行：`scripts/daily_update.sh`（效果同排程，會寫 log）。
+- 查看結果：`logs/` 下當天的 log，或 `raw.ingest_run`。
+- 移除：`crontab -e` 刪掉該行。
+- 限制：Mac 睡眠時 cron 不會補跑，當天需手動執行；從 cron 送出的通知不保證顯示。
+
 ## 分層
 
 | schema | 管理 | 內容 |
