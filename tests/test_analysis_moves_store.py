@@ -21,13 +21,13 @@ def sample(missing=(("ghost", "B"),), empty: bool = False) -> moves.Moves:
                               missing=list(missing), as_of=date(2026, 11, 3))
     waiver = pd.DataFrame({"add": ["f1", "f2"], "drop": ["a1", "a1"], "delta": [0.4, 0.1],
                            "gain_cat": ["pts", "—"], "loss_cat": ["—", "tov"]})
-    main = pd.DataFrame({"team": ["B"], "give": [("a1",)], "get": [("b1", "b2")], "fill": [None], "drop": ["a2"],
-                         "delta": [0.3], "gain_cat": ["reb"], "loss_cat": ["—"], "dollar_diff": [7.5]})
+    win = pd.DataFrame({"team": ["B"], "give": [("a1",)], "get": [("b1", "b2")], "fill": [None], "drop": ["a2"],
+                        "delta": [0.3], "opp_delta": [0.05], "gain_cat": ["reb"], "loss_cat": ["—"], "dollar_diff": [7.5]})
     near = pd.DataFrame({"team": ["B"], "give": [("a1",)], "get": [("b3",)], "fill": ["f1"], "drop": [None],
-                         "delta": [0.2], "gain_cat": ["ast"], "loss_cat": ["stl"], "dollar_diff": [-2.0]})
+                         "delta": [0.2], "opp_delta": [-0.1], "gain_cat": ["ast"], "loss_cat": ["stl"], "dollar_diff": [-2.0]})
     if empty:
-        waiver, main, near = waiver.iloc[0:0], main.iloc[0:0], near.iloc[0:0]
-    return moves.Moves(state, 5.5, pd.Series(0.5, index=list(CATEGORIES)), waiver, main, near, True)
+        waiver, win, near = waiver.iloc[0:0], win.iloc[0:0], near.iloc[0:0]
+    return moves.Moves(state, 5.5, pd.Series(0.5, index=list(CATEGORIES)), waiver, win, near, True)
 
 
 def count(conn, table: str) -> int:
@@ -44,10 +44,11 @@ def test_write_moves_inserts_one_set(conn):
     assert conn.execute("SELECT rank, add_id, drop_id, delta, gain_cat, loss_cat FROM projection.moves_waiver "
                         "WHERE run_id = %s ORDER BY rank", (run_id,)).fetchall() == [
         (1, "f1", "a1", 0.4, "pts", None), (2, "f2", "a1", 0.1, None, "tov")]
-    assert conn.execute("SELECT kind, rank, team, give_ids, get_ids, fill_id, drop_id, delta, gain_cat, loss_cat, dollar_diff "
-                        "FROM projection.moves_trade WHERE run_id = %s ORDER BY kind, rank", (run_id,)).fetchall() == [
-        ("main", 1, "B", ["a1"], ["b1", "b2"], None, "a2", 0.3, "reb", None, 7.5),
-        ("near_even", 1, "B", ["a1"], ["b3"], "f1", None, 0.2, "ast", "stl", -2.0)]
+    assert conn.execute("SELECT kind, rank, team, give_ids, get_ids, fill_id, drop_id, delta, opp_delta, gain_cat, "
+                        "loss_cat, dollar_diff FROM projection.moves_trade WHERE run_id = %s ORDER BY kind, rank",
+                        (run_id,)).fetchall() == [
+        ("near_even", 1, "B", ["a1"], ["b3"], "f1", None, 0.2, -0.1, "ast", "stl", -2.0),
+        ("win_win", 1, "B", ["a1"], ["b1", "b2"], None, "a2", 0.3, 0.05, "reb", None, 7.5)]
     assert conn.execute("SELECT player_id, team FROM projection.moves_missing WHERE run_id = %s",
                         (run_id,)).fetchall() == [("ghost", "B")]
 

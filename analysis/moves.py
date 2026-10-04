@@ -4,7 +4,7 @@ import math
 import subprocess
 from dataclasses import dataclass, replace
 from datetime import date
-from itertools import combinations, product
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -151,87 +151,137 @@ def waiver(state: LeagueState, top: int = WAIVER_TOP) -> pd.DataFrame:
 
 TRADE_TOP = 30
 NEAR_EVEN_MAX = 5.0
-TRADE_COLUMNS = ["team", "give", "get", "fill", "drop", "delta", "gain_cat", "loss_cat", "dollar_diff"]
+WIN_WIN_MAX_GAIN = 10.0
+TRADE_COLUMNS = ["team", "give", "get", "fill", "drop", "delta", "opp_delta", "gain_cat", "loss_cat", "dollar_diff"]
+# 候選交易的 8 個位置（值為球員在 x 的列號；空位指向最後一列的 0 向量）：給出 2、收到 2、我方補／丟、對方補／丟
+SLOTS = ("give1", "give2", "get1", "get2", "fill", "drop", "opp_fill", "opp_drop")
+ME_IN, ME_OUT = [2, 3, 4], [0, 1, 5]
+OPP_IN, OPP_OUT = [0, 1, 6], [2, 3, 7]
 
 
-def _best_free_agent(state: LeagueState, opp_mu: np.ndarray, opp_n: np.ndarray) -> str | None:
-    """單獨加入我隊（不丟人）時 ΔE 最大的自由球員（spec §5.2 的 2 換 1 補人）。"""
+def _best_free_agent(state: LeagueState, team: str) -> str | None:
+    """單獨加入 team（不丟人）時該隊 E 最大的自由球員：我方 2 換 1 的補人（C spec §5.2）；
+    對方 1 換 2 的補人依對方自己的 E 用同一規則（win-win spec §3.1）。"""
     fa = [f for f in state.free_agents if f in state.x.index]
     if not fa:
         return None
-    mine = state.teams[state.me]
-    mu = team_amounts(state.x, mine) + state.x.loc[fa].to_numpy(dtype=float)
-    e, _ = _evaluate(state, mu, np.full(len(fa), len(mine) + 1.0), opp_mu, opp_n)
+    view = replace(state, me=team)
+    _, opp_mu, opp_n = _opponents(view)
+    ids = state.teams[team]
+    mu = team_amounts(state.x, ids) + state.x.loc[fa].to_numpy(dtype=float)
+    e, _ = _evaluate(view, mu, np.full(len(fa), len(ids) + 1.0), opp_mu, opp_n)
     return fa[int(e.argmax())]
 
 
-def _candidates(mine: list[str], theirs: list[str], fill: str | None) -> list[dict]:
-    """列舉一個對手的所有交易；1 換 2 展開成每個可丟的我隊球員各一筆（之後每筆交易只留最佳丟人）。"""
-    out = []
-    for g, r in product(mine, theirs):
-        out.append({"give": (g,), "get": (r,), "fill": None, "drop": None})
-    for gs, r in product(combinations(mine, 2), theirs):
-        out.append({"give": gs, "get": (r,), "fill": fill, "drop": None})
-    for g, rs in product(mine, combinations(theirs, 2)):
-        for d in mine:
-            if d != g:
-                out.append({"give": (g,), "get": rs, "fill": None, "drop": d})
-    return out
+def _block(none: int, shape: tuple[int, ...], **slots) -> np.ndarray:
+    """一批候選交易 (∏shape, 8)：slots 依 SLOTS 命名、可 broadcast 到 shape；沒給的位置為空位 none。"""
+    out = np.full(shape + (len(SLOTS),), none, dtype=int)
+    for name, v in slots.items():
+        out[..., SLOTS.index(name)] = v
+    return out.reshape(-1, len(SLOTS))
+
+
+def _pairs(n: int) -> np.ndarray:
+    """0..n−1 的所有兩兩組合 (n(n−1)/2, 2)。"""
+    return np.array(list(combinations(range(n), 2)), dtype=int).reshape(-1, 2)
+
+
+def _others(n: int) -> np.ndarray:
+    """(n, n−1)：第 j 列為 0..n−1 去掉 j（丟人不能丟同一筆交易換出去的人）。"""
+    return np.array([[k for k in range(n) if k != j] for j in range(n)], dtype=int).reshape(n, max(n - 1, 0))
+
+
+def _best(c: np.ndarray, choices: int, score) -> np.ndarray:
+    """c 每連續 choices 列是同一筆交易的不同丟人選擇；每組只留 score(c) 最大的一列（同分取先列者）。"""
+    if not len(c):
+        return c
+    best = score(c).reshape(-1, choices).argmax(axis=1)
+    return c.reshape(-1, choices, len(SLOTS))[np.arange(len(best)), best]
 
 
 def _trade_pool(state: LeagueState) -> pd.DataFrame:
-    """對每個對手列舉 1 換 1、2 換 1、1 換 2，依我隊 ΔE 排序（spec §5.2）。對手陣容同步更新、不補不丟。
-    只留 ΔE > 0、每個（對象, 收到）ΔE 最大的一筆，附金額差（收到 − 給出）；不截斷，供主表與接近等值表共用。"""
+    """對每個對手 T 列舉 1 換 1、2 換 1、1 換 2（C spec §5.2），雙方都做名單平衡（win-win spec §3.1）：
+    2 換 1 我方補我方的最佳自由球員、T 丟掉讓 T 的 E 最大的一人；1 換 2 我方丟掉讓我方 E 最大的一人、T 補 T 的最佳自由球員。
+    每筆算我方 ΔE（T 換成平衡後的陣容）、對方 ΔE（T 對 11 隊的 E，我隊換成交易後的陣容）與金額差（收到 − 給出）。
+    只留我方 ΔE > 0，依我方 ΔE 由大到小（穩定排序）；不去重、不截斷：兩張表各自先篩選再去重（win-win spec §3.1）。"""
     names, opp_mu, opp_n = _opponents(state)
     mine = state.teams[state.me]
     base_e, base_cats = current(state)
-    fill = _best_free_agent(state, opp_mu, opp_n)
+    ids = list(dict.fromkeys([*state.x.index, *(p for team in state.teams.values() for p in team)]))
+    pos, none = {p: i for i, p in enumerate(ids)}, len(ids)
+    x = np.vstack([state.x.reindex(ids).fillna(0.0).to_numpy(dtype=float), np.zeros((1, len(CATEGORIES)))])
+    label = np.array([*ids, None], dtype=object)
+    dollars = np.append(state.dollars.reindex(ids).fillna(0.0).to_numpy(dtype=float), 0.0)
     mu_me, n_me = team_amounts(state.x, mine), float(len(mine))
+    fill = _best_free_agent(state, state.me)
+    m = np.array([pos[p] for p in mine], dtype=int)
 
-    rows = dict(zip(state.x.index, state.x.to_numpy(dtype=float)))
-    zero = np.zeros(len(CATEGORIES))
+    def move(c, mu, n, add, remove):
+        return (mu + x[c[:, add]].sum(axis=1) - x[c[:, remove]].sum(axis=1),
+                n + (c[:, add] != none).sum(axis=1) - (c[:, remove] != none).sum(axis=1))
 
-    def amount(ids) -> np.ndarray:
-        return sum((rows.get(i, zero) for i in ids if i is not None), zero)
+    def players(rows) -> list[tuple]:
+        return [tuple(p for p in r if p is not None) for r in label[rows]]
 
     frames = []
     for t, team in enumerate(names):
-        cands = _candidates(mine, state.teams[team], fill)
-        if not cands:
+        theirs = state.teams[team]
+        if not mine or not theirs:
             continue
-        my_in = [c["get"] + (c["fill"],) for c in cands]
-        my_out = [c["give"] + (c["drop"],) for c in cands]
-        mu = np.array([mu_me + amount(i) - amount(o) for i, o in zip(my_in, my_out)])
-        n = np.array([n_me + sum(p is not None for p in i) - sum(p is not None for p in o) for i, o in zip(my_in, my_out)])
-        team_mu = np.array([opp_mu[t] + amount(c["give"]) - amount(c["get"]) for c in cands])
-        team_n = np.array([opp_n[t] + len(c["give"]) - len(c["get"]) for c in cands], dtype=float)
-        e, cats = _evaluate(state, mu, n, opp_mu, opp_n, t, team_mu, team_n)
+        view_names, view_mu, view_n = _opponents(replace(state, me=team))
+        me_at = view_names.index(state.me)
+        opp_base = _evaluate(state, opp_mu[t][None, :], opp_n[t:t + 1], view_mu, view_n)[0][0]
+        opp_fill = _best_free_agent(state, team)
+
+        def ours(c):
+            me_mu, me_n = move(c, mu_me, n_me, ME_IN, ME_OUT)
+            t_mu, t_n = move(c, opp_mu[t], opp_n[t], OPP_IN, OPP_OUT)
+            return _evaluate(state, me_mu, me_n, opp_mu, opp_n, t, t_mu, t_n)
+
+        def theirs_e(c):
+            me_mu, me_n = move(c, mu_me, n_me, ME_IN, ME_OUT)
+            t_mu, t_n = move(c, opp_mu[t], opp_n[t], OPP_IN, OPP_OUT)
+            return _evaluate(state, t_mu, t_n, view_mu, view_n, me_at, me_mu, me_n)[0]
+
+        h = np.array([pos[p] for p in theirs], dtype=int)
+        a, b = len(m), len(h)
+        pm, ph = _pairs(a), _pairs(b)
+        one = _block(none, (a, b), give1=m[:, None], get1=h[None, :])
+        two = _block(none, (len(pm), b, b - 1), give1=m[pm[:, 0], None, None], give2=m[pm[:, 1], None, None],
+                     get1=h[None, :, None], fill=pos[fill] if fill else none, opp_drop=h[_others(b)][None, :, :])
+        three = _block(none, (a, len(ph), a - 1), give1=m[:, None, None], get1=h[ph[:, 0]][None, :, None],
+                       get2=h[ph[:, 1]][None, :, None], drop=m[_others(a)][:, None, :],
+                       opp_fill=pos[opp_fill] if opp_fill else none)
+        c = np.vstack([one, _best(two, b - 1, theirs_e), _best(three, a - 1, lambda c: ours(c)[0])])
+        e, cats = ours(c)
         gain, loss = _labels(cats, base_cats)
-        df = pd.DataFrame(cands).assign(team=team, delta=e - base_e, gain_cat=gain, loss_cat=loss)
-        df["key"] = list(zip(df["give"], df["get"]))
-        df = df.sort_values("delta", ascending=False, kind="mergesort").drop_duplicates("key")
-        frames.append(df)
+        frames.append(pd.DataFrame({"team": team, "give": players(c[:, :2]), "get": players(c[:, 2:4]),
+                                    "fill": label[c[:, 4]], "drop": label[c[:, 5]], "delta": e - base_e,
+                                    "opp_delta": theirs_e(c) - opp_base, "gain_cat": gain, "loss_cat": loss,
+                                    "dollar_diff": dollars[c[:, 2:4]].sum(axis=1) - dollars[c[:, :2]].sum(axis=1)}))
     if not frames:
         return pd.DataFrame(columns=TRADE_COLUMNS)
     out = pd.concat(frames, ignore_index=True)
-    out = out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort").drop_duplicates(["team", "get"]).copy()
-    out["dollar_diff"] = [state.dollars.reindex(list(g)).fillna(0.0).sum() - state.dollars.reindex(list(v)).fillna(0.0).sum()
-                          for g, v in zip(out["get"], out["give"])]
-    return out[TRADE_COLUMNS]
+    return out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort")[TRADE_COLUMNS]
 
 
-def _top_trades(pool: pd.DataFrame, top: int, max_dollar_gain: float | None) -> pd.DataFrame:
-    """max_dollar_gain 不為 None 時只留金額差不超過它的交易；取前 top 筆，fill／drop 的缺值為 None。"""
-    out = pool if max_dollar_gain is None else pool[pool["dollar_diff"] <= max_dollar_gain]
-    out = out.head(top).reset_index(drop=True)
+def _top_trades(pool: pd.DataFrame, top: int) -> pd.DataFrame:
+    """pool（已依我方 ΔE 由大到小排序、已套用該表的條件）每個（對象, 收到）只留我方 ΔE 最大的一筆後的前 top 筆
+    （先篩選、再去重，win-win spec §3.1）；fill／drop 的缺值為 None。"""
+    out = pool.drop_duplicates(["team", "get"]).head(top).reset_index(drop=True)
     for col in ("fill", "drop"):
         out[col] = out[col].astype(object).where(out[col].notna(), None)
     return out
 
 
-def trades(state: LeagueState, top: int = TRADE_TOP, max_dollar_gain: float | None = None) -> pd.DataFrame:
-    """交易建議（spec §5.2）：_trade_pool 的前 top 筆；max_dollar_gain 見 _top_trades。"""
-    return _top_trades(_trade_pool(state), top, max_dollar_gain)
+def win_win_trades(pool: pd.DataFrame, top: int = TRADE_TOP) -> pd.DataFrame:
+    """雙贏表（win-win spec §3.2）：我方 ΔE > 0（pool 已保證）、對方 ΔE ≥ 0 且金額差 ≤ WIN_WIN_MAX_GAIN，依我方 ΔE 取前 top 筆。"""
+    return _top_trades(pool[(pool["opp_delta"] >= 0) & (pool["dollar_diff"] <= WIN_WIN_MAX_GAIN)], top)
+
+
+def near_even_trades(pool: pd.DataFrame, top: int = TRADE_TOP) -> pd.DataFrame:
+    """接近等值表（win-win spec §3.2）：我方 ΔE > 0（pool 已保證）且金額差 ≤ NEAR_EVEN_MAX，依我方 ΔE 取前 top 筆。"""
+    return _top_trades(pool[pool["dollar_diff"] <= NEAR_EVEN_MAX], top)
 
 
 @dataclass(frozen=True)
@@ -241,17 +291,16 @@ class Moves:
     expected_wins: float
     category_rates: pd.Series
     waiver: pd.DataFrame
-    trades: pd.DataFrame
+    win_win: pd.DataFrame
     near_even: pd.DataFrame
     rosters_dirty: bool
 
 
 def compute(state: LeagueState, rosters_dirty: bool) -> Moves:
-    """算一次：該隊戰力、waiver、全部交易、接近等值交易（C spec §5）；交易只搜尋一次，兩張表由同一份結果切出。"""
+    """算一次：該隊戰力、waiver、雙贏與接近等值交易（C spec §5、win-win spec §3.2）；交易只搜尋一次，兩張表由同一份結果切出。"""
     e, cats = current(state)
     pool = _trade_pool(state)
-    return Moves(state, e, cats, waiver(state), _top_trades(pool, TRADE_TOP, None),
-                 _top_trades(pool, TRADE_TOP, NEAR_EVEN_MAX), rosters_dirty)
+    return Moves(state, e, cats, waiver(state), win_win_trades(pool), near_even_trades(pool), rosters_dirty)
 
 
 def _category(label: str) -> str | None:
@@ -278,10 +327,10 @@ def write_moves(conn, season: int, m: Moves, my_team: str) -> int:
             )
             cur.executemany(
                 "INSERT INTO projection.moves_trade (run_id, kind, rank, team, give_ids, get_ids, fill_id, drop_id, "
-                "delta, gain_cat, loss_cat, dollar_diff) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                [(run_id, kind, i, r.team, list(r.give), list(r.get), r.fill, r.drop, float(r.delta),
+                "delta, opp_delta, gain_cat, loss_cat, dollar_diff) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                [(run_id, kind, i, r.team, list(r.give), list(r.get), r.fill, r.drop, float(r.delta), float(r.opp_delta),
                   _category(r.gain_cat), _category(r.loss_cat), float(r.dollar_diff))
-                 for kind, df in (("main", m.trades), ("near_even", m.near_even))
+                 for kind, df in (("win_win", m.win_win), ("near_even", m.near_even))
                  for i, r in enumerate(df.itertuples(index=False), start=1)],
             )
             cur.executemany(
@@ -296,7 +345,7 @@ def _names(ids, names: pd.Series) -> str:
 
 
 def render_report(m: Moves, names: pd.Series, run_date: date) -> str:
-    """報告（C spec §5.3）。"""
+    """報告（C spec §5.3；交易兩節見 win-win spec §3.4）。"""
     state = m.state
     lines = [f"# {run_date} Waiver 與交易建議", "", f"- 資料來源：{state.source}", f"- 我隊：{state.me}",
              f"- 波動倍數 k：{state.variance_scale}"]
@@ -308,12 +357,14 @@ def render_report(m: Moves, names: pd.Series, run_date: date) -> str:
     lines += ["", "## Waiver 建議", "", "| 撿 | 丟 | ΔE | 改善最多 | 變差最多 |", "|---|---|---|---|---|"]
     lines += [f"| {_names([r.add], names)} | {_names([r.drop], names)} | {r.delta:+.3f} | {r.gain_cat} | {r.loss_cat} |"
               for r in m.waiver.itertuples(index=False)] or ["| （沒有能提升的 waiver） | | | | |"]
-    for title, df in (("交易建議", m.trades), (f"接近等值的交易（金額差 ≤ +${NEAR_EVEN_MAX:.0f}）", m.near_even)):
-        lines += ["", f"## {title}", "", "| 對象 | 給出 | 收到 | 補入 | 丟掉 | ΔE | 改善最多 | 變差最多 | 金額差 |",
-                  "|---|---|---|---|---|---|---|---|---|"]
+    for title, df, empty in ((f"雙贏交易（對方 ΔE ≥ 0、金額差 ≤ +${WIN_WIN_MAX_GAIN:.0f}）", m.win_win, "（沒有雙贏的交易）"),
+                             (f"接近等值的交易（金額差 ≤ +${NEAR_EVEN_MAX:.0f}）", m.near_even, "（沒有能提升的交易）")):
+        lines += ["", f"## {title}", "", "| 對象 | 給出 | 收到 | 補入 | 丟掉 | ΔE | 對方 ΔE | 改善最多 | 變差最多 | 金額差 |",
+                  "|---|---|---|---|---|---|---|---|---|---|"]
         lines += [f"| {r.team} | {_names(r.give, names)} | {_names(r.get, names)} | {_names([r.fill], names) or '—'} | "
-                  f"{_names([r.drop], names) or '—'} | {r.delta:+.3f} | {r.gain_cat} | {r.loss_cat} | {r.dollar_diff:+.1f} |"
-                  for r in df.itertuples(index=False)] or ["| （沒有能提升的交易） | | | | | | | | |"]
+                  f"{_names([r.drop], names) or '—'} | {r.delta:+.3f} | {r.opp_delta:+.3f} | {r.gain_cat} | {r.loss_cat} | "
+                  f"{r.dollar_diff:+.1f} |"
+                  for r in df.itertuples(index=False)] or [f"| {empty} | | | | | | | | | |"]
     lines += ["", "## 名單上找不到預測的球員", ""]
     lines += [f"- {_names([p], names)}（{team}，{p}）" for p, team in state.missing] or ["- （無）"]
     return "\n".join(lines) + "\n"

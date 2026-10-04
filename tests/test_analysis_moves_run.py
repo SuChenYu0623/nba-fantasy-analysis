@@ -75,7 +75,7 @@ def test_run_writes_a_set_per_team(env):
     result = moves.run(conn, 2027, params, rosters, league)
     m = result.moves
     assert result.written and result.runs == 12 and m.state.me == "T00"
-    assert len(m.waiver) > 0 and len(m.trades) > 0
+    assert len(m.waiver) > 0 and len(m.near_even) > 0
     assert result.message.startswith("wrote moves for 12 teams for season 2027 from A 季前預測（2027 季）: T00 E = ")
     rows = conn.execute("SELECT id, team, my_team, source, as_of, variance_scale, expected_wins, category_rates, "
                         "rosters_dirty, run_at FROM projection.moves_run ORDER BY id").fetchall()
@@ -90,7 +90,9 @@ def test_run_writes_a_set_per_team(env):
     assert waiver == list(enumerate(m.waiver["add"], start=1))
     kinds = dict(conn.execute("SELECT kind, count(*) FROM projection.moves_trade WHERE run_id = %s GROUP BY kind",
                               (run_id,)).fetchall())
-    assert kinds.get("main", 0) == len(m.trades) and kinds.get("near_even", 0) == len(m.near_even)
+    assert "main" not in kinds
+    assert kinds.get("win_win", 0) == len(m.win_win) and kinds.get("near_even", 0) == len(m.near_even)
+    assert conn.execute("SELECT count(*) FROM projection.moves_trade WHERE opp_delta IS NULL").fetchone() == (0,)
     assert conn.execute("SELECT count(*) FROM projection.moves_trade t JOIN projection.moves_run r ON r.id = t.run_id "
                         "WHERE t.team = r.team").fetchone() == (0,)  # 不會跟自己交易
     assert count(conn, "moves_missing") == 12
