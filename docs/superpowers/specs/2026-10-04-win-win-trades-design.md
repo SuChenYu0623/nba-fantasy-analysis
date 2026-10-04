@@ -1,7 +1,7 @@
 # 交易建議改為「雙贏」與「接近等值」— 設計文件
 
 - 日期：2026-10-04
-- 狀態：已實作（分析端）
+- 狀態：已實作
 - 修訂對象：`2026-10-03-waiver-trade-design.md`（C）§5.2 交易搜尋與輸出；`nba-fantasy-web/docs/superpowers/specs/2026-10-03-inseason-moves-web-design.md` §3.1、§4、§5.2 的交易表。
 - 範圍：三個 repo，依序實作 analysis → API → web。
 
