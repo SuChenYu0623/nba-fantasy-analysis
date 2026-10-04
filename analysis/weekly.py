@@ -324,7 +324,7 @@ def _text(v) -> str | None:
 
 
 def write_matchup(conn, m: Matchup) -> int:
-    """新增一組 matchup_* 紀錄（spec §5.1）：12 隊在單一 transaction、不刪舊資料。回傳 run_id。"""
+    """新增一組 matchup_* 紀錄（spec §5.1、amendment spec §3.3）：12 隊在單一 transaction、不刪舊資料。回傳 run_id。"""
     w = m.week
     with conn.transaction():
         run_id = conn.execute(
@@ -334,9 +334,9 @@ def write_matchup(conn, m: Matchup) -> int:
         ).fetchone()[0]
         with conn.cursor() as cur:
             cur.executemany(
-                "INSERT INTO projection.matchup_team (run_id, team, opponent, expected_wins, games_played, games_remaining) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                [(run_id, t.team, t.opponent,
+                "INSERT INTO projection.matchup_team (run_id, team, opponent, win_prob_week, expected_wins, games_played, "
+                "games_remaining) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                [(run_id, t.team, t.opponent, None if t.win_prob_week is None else float(t.win_prob_week),
                   None if t.expected_wins is None else float(t.expected_wins), t.played, t.remaining) for t in m.teams],
             )
             cur.executemany(

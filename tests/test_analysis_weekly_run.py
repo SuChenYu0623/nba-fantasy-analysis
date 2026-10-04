@@ -96,6 +96,8 @@ def test_run_writes_all_teams(env):
                                                "FROM projection.matchup_team")}
     assert set(teams) == set(TEAMS) and teams["T01"][0] == "T00" and teams["T00"][1] is not None
     assert teams["T00"][2:] == (2, 5)  # p00 前兩天有實際數據，as_of 起還有 5 場
+    w = conn.execute("SELECT win_prob_week FROM projection.matchup_team WHERE team = 'T00'").fetchone()[0]
+    assert 0 < w < 1 and w == pytest.approx(result.matchup.team("T00").win_prob_week)
     assert count(conn, "matchup_category") == 12 * len(CATEGORIES)
     pts = conn.execute("SELECT actual, projected FROM projection.matchup_category WHERE team = 'T00' AND category = 'pts'").fetchone()
     assert pts == (60.0, 60.0 + 5 * 10.0)
@@ -121,7 +123,8 @@ def test_playoff_week_without_matchups_only_has_lineups(env):
     conn, _ = env
     result = run(env, as_of=date(2026, 10, 26))
     assert result.written and result.message.endswith("T00 has no opponent")
-    assert conn.execute("SELECT count(*), count(opponent), count(expected_wins) FROM projection.matchup_team").fetchone() == (12, 0, 0)
+    assert conn.execute("SELECT count(*), count(opponent), count(win_prob_week), count(expected_wins) "
+                        "FROM projection.matchup_team").fetchone() == (12, 0, 0, 0)
     assert conn.execute("SELECT count(win_prob) FROM projection.matchup_category").fetchone() == (0,)
     assert count(conn, "matchup_stream") == 0
     assert conn.execute("SELECT count(*), bool_or(recommended) FROM projection.matchup_lineup").fetchone() == (13 * 7, False)
