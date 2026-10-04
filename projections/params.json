@@ -25,6 +25,7 @@
   },
   "report": "docs/backtests/2026-10-03-backtest.md",
   "valuation": {
-    "method": "g"
+    "method": "g",
+    "replacement_delta": 0.8269261809983088
   }
 }

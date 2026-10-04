@@ -3,6 +3,7 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
+import pytest
 from typer.testing import CliRunner
 
 import analysis.cli as cli
@@ -17,7 +18,7 @@ from tests.test_analysis_weekly_store import sample
 runner = CliRunner()
 
 PARAMS = ('{"projection": {"decay": 0.5, "shrink_target": "position", "minutes_basis": "season", '
-          '"age_adjust": true, "games_k": 41.0}, "valuation": {"method": "z"}}')
+          '"age_adjust": true, "games_k": 41.0}, "valuation": {"method": "z", "replacement_delta": 0.0}}')
 
 
 def use_db(monkeypatch, conn, tmp_path, params=PARAMS, adjustments=None):
@@ -73,6 +74,17 @@ def test_missing_season_fails_cleanly(monkeypatch, conn, tmp_path):
         assert "Traceback" not in result.output
 
 
+def test_value_without_replacement_delta_fails_with_hint(monkeypatch, conn, tmp_path):
+    use_db(monkeypatch, conn, tmp_path, params=PARAMS.replace(', "replacement_delta": 0.0', ""))
+    result = runner.invoke(cli.app, ["value", "--season", "2027"])
+    assert result.exit_code == 1
+    assert "nba-analysis calibrate-replacement --season 2027" in result.output
+    assert "Traceback" not in result.output
+    use_db(monkeypatch, conn, tmp_path, params=PARAMS.replace('"replacement_delta": 0.0', '"replacement_delta": -1'))
+    bad = runner.invoke(cli.app, ["value", "--season", "2027"])
+    assert bad.exit_code == 1 and "params.json is invalid" in bad.output
+
+
 def test_value_writes_nothing_when_dollar_check_fails(monkeypatch, conn, tmp_path):
     truncate_projection(conn)
     use_db(monkeypatch, conn, tmp_path)
@@ -90,7 +102,7 @@ def test_value_writes_nothing_when_dollar_check_fails(monkeypatch, conn, tmp_pat
 
 def test_value_writes_per_game_columns(monkeypatch, conn, tmp_path):
     truncate_projection(conn)
-    use_db(monkeypatch, conn, tmp_path)
+    use_db(monkeypatch, conn, tmp_path, params=PARAMS.replace('"replacement_delta": 0.0', '"replacement_delta": 0.8'))
     rng = np.random.default_rng(0)
     ids = [f"p{i:03d}" for i in range(200)]
     proj = pd.DataFrame({"player_id": ids, "games": np.linspace(0, 82, 200)})
@@ -110,6 +122,10 @@ def test_value_writes_per_game_columns(monkeypatch, conn, tmp_path):
     ranks = conn.execute("SELECT per_game_rank FROM projection.player_value WHERE season = 2027 "
                          "AND per_game_total IS NOT NULL ORDER BY per_game_rank").fetchall()
     assert [r[0] for r in ranks] == list(range(1, 201))
+    top, band = conn.execute("SELECT sum(dollars) FILTER (WHERE rank <= 156), "
+                             "count(*) FILTER (WHERE rank > 156 AND dollars = 1) "
+                             "FROM projection.player_value WHERE season = 2027").fetchone()
+    assert top == pytest.approx(2400) and band > 0
 
 
 PROJ = pd.DataFrame([{c: 1.0 for c in PROJECTION_COLUMNS} | {"player_id": "1", "position": "G", "adjusted": False}])
@@ -190,6 +206,37 @@ def test_backtest_matchup_exit_code_follows_pass(monkeypatch, conn, tmp_path):
     outcome["week"] = True
     ok = runner.invoke(cli.app, ["backtest-matchup"])
     assert ok.exit_code == 0 and "已更新 matchup 區塊（variance_scale = 3.0，week_spread = 1.0）" in ok.output
+
+
+def test_calibrate_replacement_command(monkeypatch, conn, tmp_path):
+    use_db(monkeypatch, conn, tmp_path)
+    seen = {}
+    table = pd.DataFrame({"bin": ["0.5–0.75"], "n": [10], "mean_abs_dscore": [0.6], "mean_abs_dw": [0.011]})
+
+    def fake_run(c, season, params_path, report_dir, run_date):
+        seen.update(season=season, params_path=params_path, report_dir=report_dir)
+        return (cli.replacement.Calibration(0.8123, table, False, 10), {"above": 109, "band_last": 193},
+                tmp_path / "r.md")
+
+    monkeypatch.setattr(cli.replacement, "run", fake_run)
+    result = runner.invoke(cli.app, ["calibrate-replacement", "--season", "2027"])
+    assert result.exit_code == 0, result.output
+    assert seen == {"season": 2027, "params_path": cli.PARAMS_PATH, "report_dir": cli.BACKTEST_DIR}
+    assert "注意：各組平均 |ΔW| 沒有隨 |Δ| 遞增" in result.output
+    assert "valuation.replacement_delta = 0.8123（金額 > $1：第 1–109 名；$1：第 110–193 名）" in result.output
+    assert "nba-analysis value --season 2027" in result.output
+
+
+def test_calibrate_replacement_command_fails_cleanly(monkeypatch, conn, tmp_path):
+    use_db(monkeypatch, conn, tmp_path)
+
+    def refuse(*a):
+        raise ValueError("params.json has no matchup block; run nba-analysis backtest-matchup")
+
+    monkeypatch.setattr(cli.replacement, "run", refuse)
+    result = runner.invoke(cli.app, ["calibrate-replacement", "--season", "2027"])
+    assert result.exit_code == 1 and "backtest-matchup" in result.output
+    assert "Traceback" not in result.output
 
 
 def test_inseason_command_reports_missing_params_cleanly(monkeypatch, conn, tmp_path):

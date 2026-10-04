@@ -159,6 +159,15 @@ def render_report(*, grid, games_results, strengths, layer2, params, coverage) -
     ]) + "\n"
 
 
+def kept_valuation(params_path: Path) -> dict:
+    """舊 params.json 的 valuation.replacement_delta（replacement band spec §5：backtest 重寫時保留）；
+    檔案不存在、無法解析或沒有這個鍵時為空 dict。"""
+    try:
+        return {"replacement_delta": json.loads(params_path.read_text())["valuation"]["replacement_delta"]}
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError):
+        return {}
+
+
 def run_backtest(conn, report_dir: Path, params_path: Path, run_date: date, seeds: int = SEEDS,
                  targets=BACKTEST_TARGETS) -> dict:
     report_path = report_dir / f"{run_date.isoformat()}-backtest.md"
@@ -182,7 +191,7 @@ def run_backtest(conn, report_dir: Path, params_path: Path, run_date: date, seed
         "generated": run_date.isoformat(),
         "projection": asdict(best),
         "report": report_rel,
-        "valuation": {"method": choose_method(layer2)},
+        "valuation": {"method": choose_method(layer2)} | kept_valuation(params_path),
     }
     report_dir.mkdir(parents=True, exist_ok=True)
     coverage = {"seasons": sorted(games["season"].unique().tolist()), "seeds": seeds}

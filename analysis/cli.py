@@ -5,7 +5,7 @@ from pathlib import Path
 import typer
 
 from analysis import data as wh
-from analysis import inseason, moves, weekly
+from analysis import inseason, moves, replacement, weekly
 from analysis.adjustments import AdjustmentError, load_adjustments
 from analysis.backtest import SEEDS, run_backtest
 from analysis.backtest_inseason import run_backtest_inseason
@@ -17,7 +17,7 @@ from analysis.inseason_adjustments import InseasonAdjustmentError
 from analysis.projection import TRAIN_SEASONS, ProjectionParams, project_with_prior
 from analysis.review import current_players, missing_bios, review_list
 from analysis.store import params_hash, read_prior, read_projection, write_prior, write_projection, write_values
-from analysis.valuation import add_per_game, check_dollars, value_players, weekly_variance
+from analysis.valuation import add_per_game, check_dollars, load_replacement_delta, value_players, weekly_variance
 
 ROOT = Path(__file__).resolve().parent.parent
 PARAMS_PATH = ROOT / "projections" / "params.json"
@@ -106,6 +106,22 @@ def backtest_matchup_cmd() -> None:
                f"week_spread = {summary['week_spread']}）；報告 → {report}")
 
 
+@app.command("calibrate-replacement")
+def calibrate_replacement_cmd(season: int = typer.Option(..., help="目標季（結束年份）")) -> None:
+    """拍賣金額的同級區間 δ：模擬聯盟中換一名球員，本週勝率平均變化達 1% 的分數差；報告寫到 docs/backtests/，
+    並把 valuation.replacement_delta 寫入 params.json（其他區塊保留）。需要 matchup 區塊與該季預測。"""
+    with connect() as conn:
+        try:
+            cal, band, report = replacement.run(conn, season, PARAMS_PATH, BACKTEST_DIR, date.today())
+        except (FileNotFoundError, ValueError) as exc:
+            _fail(str(exc))
+    if not cal.monotonic:
+        typer.echo("注意：各組平均 |ΔW| 沒有隨 |Δ| 遞增，見報告")
+    typer.echo(f"params.json 已更新 valuation.replacement_delta = {cal.delta:.4f}"
+               f"（金額 > $1：第 1–{band['above']} 名；$1：第 {band['above'] + 1}–{band['band_last']} 名）；報告 → {report}")
+    typer.echo(f"接著執行 nba-analysis value --season {season}")
+
+
 @app.command("review-list")
 def review_list_cmd(season: int = typer.Option(..., help="目標季（結束年份）")) -> None:
     """列出需要人工檢查上場時間的球員。"""
@@ -156,8 +172,11 @@ def value(season: int = typer.Option(..., help="目標季（結束年份）")) -
     """算分數、整季排名、每場排名、拍賣金額，寫入 projection.player_value 並輸出 reports/values_{season}.md。"""
     try:
         _, method = load_params(PARAMS_PATH)
+        delta = load_replacement_delta(PARAMS_PATH)
     except (FileNotFoundError, ValueError) as exc:
         _fail(str(exc))
+    if delta is None:
+        _fail(f"params.json 沒有 valuation.replacement_delta，請先執行 nba-analysis calibrate-replacement --season {season}")
     with connect() as conn:
         proj = read_projection(conn, season)
         if proj.empty:
@@ -167,7 +186,7 @@ def value(season: int = typer.Option(..., help="目標季（結束年份）")) -
         weeks = wh.load_player_weeks(conn)
         window = weeks[(weeks["season"] >= season - TRAIN_SEASONS) & (weeks["season"] < season)]
         tau2 = weekly_variance(window) if method == "g" else None
-        values = value_players(proj, week_counts[season], method, tau2)
+        values = value_players(proj, week_counts[season], method, tau2, replacement_delta=delta)
         try:
             check_dollars(values)
         except ValueError as exc:

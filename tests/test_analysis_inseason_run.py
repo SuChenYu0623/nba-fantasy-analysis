@@ -42,7 +42,7 @@ def env(conn, tmp_path, monkeypatch):
     monkeypatch.setattr(ins.wh, "load_players", lambda c: players)
     monkeypatch.setattr(ins.wh, "load_player_weeks", lambda c: pd.DataFrame(columns=["season"]))
     params = tmp_path / "params.json"
-    params.write_text(json.dumps({"projection": {}, "valuation": {"method": "z"}, "inseason": BLOCK}))
+    params.write_text(json.dumps({"projection": {}, "valuation": {"method": "z", "replacement_delta": 0.0}, "inseason": BLOCK}))
     return conn, params, tmp_path / "inseason_adjustments.csv"
 
 
@@ -64,6 +64,31 @@ def test_skips_without_inseason_params(env):
     params.write_text(json.dumps({"projection": {}, "valuation": {"method": "z"}}))
     result = ins.run(conn, 2027, OPEN, params, adj)
     assert not result.written and "backtest-inseason" in result.message
+
+
+def test_skips_without_replacement_delta(env):
+    conn, params, adj = env
+    write_prior(conn, 2027, _prior(), "h")
+    params.write_text(json.dumps({"projection": {}, "valuation": {"method": "z"}, "inseason": BLOCK}))
+    result = ins.run(conn, 2027, OPEN + timedelta(days=3), params, adj)
+    assert not result.written
+    assert "nba-analysis calibrate-replacement --season 2027" in result.message
+    assert conn.execute("SELECT count(*) FROM projection.inseason_value").fetchone() == (0,)
+    params.write_text(json.dumps({"projection": {}, "valuation": {"method": "z", "replacement_delta": "x"},
+                                  "inseason": BLOCK}))
+    with pytest.raises(ValueError, match="params.json is invalid"):
+        ins.run(conn, 2027, OPEN + timedelta(days=3), params, adj)
+
+
+def test_snapshot_uses_replacement_delta(env):
+    conn, params, adj = env
+    write_prior(conn, 2027, _prior(), "h")
+    params.write_text(json.dumps({"projection": {}, "valuation": {"method": "z", "replacement_delta": 5.0},
+                                  "inseason": BLOCK}))
+    assert ins.run(conn, 2027, OPEN + timedelta(days=3), params, adj).written
+    top, band = conn.execute("SELECT sum(dollars) FILTER (WHERE rank <= 156), "
+                             "count(*) FILTER (WHERE rank > 156 AND dollars = 1) FROM projection.inseason_value").fetchone()
+    assert top == pytest.approx(2400) and band > 0
 
 
 def test_writes_snapshot_for_roster_pool_and_overwrites_same_day(env):
@@ -115,7 +140,7 @@ def test_run_requires_params_file_and_valuation_method(env):
 def test_method_g_writes_snapshot(env, monkeypatch):
     conn, params, adj = env
     write_prior(conn, 2027, _prior(), "h")
-    params.write_text(json.dumps({"projection": {}, "valuation": {"method": "g"}, "inseason": BLOCK}))
+    params.write_text(json.dumps({"projection": {}, "valuation": {"method": "g", "replacement_delta": 0.0}, "inseason": BLOCK}))
     rows = [{"season": 2026, "player_id": pid, "week_num": w, **{c: 1.0 + ((i * w) % 5) * 0.3 for c in STAT_COLUMNS}}
             for i, pid in enumerate(IDS) for w in range(1, 17)]
     monkeypatch.setattr(ins.wh, "load_player_weeks", lambda c: pd.DataFrame(rows))

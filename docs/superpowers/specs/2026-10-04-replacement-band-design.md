@@ -1,7 +1,7 @@
 # 拍賣金額改以「同級區間」定替補線 — 設計文件
 
 - 日期：2026-10-04
-- 狀態：設計中
+- 狀態：已實作
 - 修訂對象：`2026-10-03-preseason-valuation-design.md` 的金額公式（`auction_dollars`），以及季中估值的同一公式。
 - 範圍：只改 analysis；API 與網頁的 `dollars` 欄位不變。
 
@@ -44,7 +44,7 @@
 - 使用該季預測（有 B 快照時用最新快照，否則用 A；規則同 C）、該季的 τ²，以及 `params.json` `matchup` 區塊的 k 與 week_spread。週初的 k_W ＝ k × (1 + a)。
 - 模擬方法，以固定種子重複多次：
   1. 從估值前 200 名中抽兩隊、各 13 人。
-  2. 在 A 隊名次 100–220 的球員中隨機挑一人 o，再從名次 90–230、不在兩隊名單上的球員中挑 q，用 q 換掉 o。
+  2. 在 A 隊名次 100–200 的球員中隨機挑一人 o（A 隊只從前 200 名抽），再從名次 90–230、不在兩隊名單上的球員中挑 q，用 q 換掉 o。
   3. 記錄兩人的分數差 |Δ| 和本週勝率的變化 |ΔW|。本週勝率用 D 的 `week_win_prob`，各類週量由 `weekly_expectation` 加 `contributions` 算出。
 - 依 |Δ| 分組，計算各組 |ΔW| 的平均，取平均達到 1%（`REPLACEMENT_WIN_IMPACT = 0.01`）的 |Δ| 作為 δ。各組之間用線性插值；平均值不隨 |Δ| 遞增時，報告中寫明。
 - 校準結果寫入 `params.json` 的 `valuation.replacement_delta`，其他區塊保留。報告寫到 `docs/backtests/YYYY-MM-DD-replacement-band.md`，內容包含分組表、δ、替補線，以及對應的名次範圍。
@@ -53,7 +53,8 @@
 ## 5. 執行順序與失敗處理
 
 - 季前順序改為：`backtest` → `backtest-inseason` → `backtest-moves` → `backtest-matchup` → `project` → **`calibrate-replacement`** → `value`。
-- `value` 與季中快照讀取 `valuation.replacement_delta`；缺少時拒絕執行，並提示先跑 `calibrate-replacement`。
+- `value` 與季中快照讀取 `valuation.replacement_delta`；缺少時 `value` 結束碼 1、季中快照略過（`nba update` 不算錯誤），兩者都提示先跑 `calibrate-replacement`。
+- δ 季中不重新校準：季前算好後沿用，要重算由使用者手動重跑 `calibrate-replacement`。`moves` 的「接近等值」門檻（金額差 ≤ $5）不變。
 - `nba-analysis backtest` 重寫 `params.json` 時，要保留 `valuation.replacement_delta`。
 
 ## 6. 測試
@@ -63,7 +64,7 @@
 | 金額公式 | δ ＝ 0 與現行公式相同；前 156 人加總為 $2400；同級區間內為 $1、區間以下為 $0；手算的小例子 |
 | check_dollars | 改成驗證新規則 |
 | 校準 | 合成資料中「分數差越大、勝率影響越大」時能找出 δ；1% 的插值計算；缺 matchup 區塊時拒絕執行 |
-| value／季中 | 讀取 δ；缺少時的錯誤訊息 |
+| value／季中 | 讀取 δ；`value` 缺少時結束碼 1 並提示，季中快照缺少時略過 |
 | backtest | 重寫 params.json 時保留 replacement_delta |
 
 ## 7. 不在本期範圍

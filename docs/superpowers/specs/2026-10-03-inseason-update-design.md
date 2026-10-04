@@ -99,7 +99,7 @@ wᵢ = 0.5 ^ (由近到遠的場次序 / h)，最近一場序號為 0
 - 估值：重用 A 的 `value_players`，`weeks` 為剩餘週數（`end_date >= as_of` 的 fantasy 週，當週算一週），方法與 τ² 沿用 A（`params.json` 的 `valuation.method`、`weekly_variance`）。
 - 每場價值：同一份預測、每位球員 `games` 設為剩餘週數（每週 1 場）再估一次，存 `per_game_total`、`per_game_rank`（同 A §6.2；2026-10-03 追加，見 `nba-fantasy-web/docs/superpowers/specs/2026-10-03-teams-perspective-design.md` §3.3）。
 - 球員池：`mart.dim_player.on_current_roster` 為真，或列在當日生效的季中調整檔中的球員。
-- 金額：仍以 156 名額、$2400 計（「若今天重新拍賣值多少」）。
+- 金額：仍以 156 名額、$2400 計（「若今天重新拍賣值多少」）；2026-10-04 起替補線依 `2026-10-04-replacement-band-design.md` 的同級區間（δ 讀 `params.json` 的 `valuation.replacement_delta`，沒有時略過快照；季中不重新校準 δ）。
 
 ## 5. 季中調整檔 `projections/inseason_adjustments.csv`
 
