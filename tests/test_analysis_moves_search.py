@@ -37,7 +37,7 @@ def e_of(s: moves.LeagueState, teams: dict[str, list[str]], me: str) -> float:
 
 
 def row(s: moves.LeagueState, give: tuple, get: tuple) -> pd.Series:
-    out = moves.trades(s, top=10**6)
+    out = moves._top_trades(moves._trade_pool(s), 10**6)
     hit = out[(out["give"] == give) & (out["get"] == get)]
     assert len(hit) == 1, out[["give", "get", "delta", "opp_delta"]]
     return hit.iloc[0]
@@ -106,7 +106,7 @@ def test_waiver_picks_best_drop_per_free_agent():
 def test_one_for_one_hand_delta_and_opponent_updated():
     s = state({"a1": flat(1), "a2": flat(1), "b1": flat(2), "b2": flat(0)},
               {"A": ["a1", "a2"], "B": ["b1", "b2"]}, [], {"a1": 5.0, "b1": 20.0})
-    out = moves.trades(s)
+    out = moves._top_trades(moves._trade_pool(s), moves.TRADE_TOP)
     row = out[(out["give"] == ("a1",)) & (out["get"] == ("b1",))].iloc[0]
     base, _ = moves.current(s)
     after = state({"a2": flat(1), "b1": flat(2), "a1": flat(1), "b2": flat(0)},
@@ -119,14 +119,14 @@ def test_one_for_one_hand_delta_and_opponent_updated():
 def test_two_for_one_fills_with_best_free_agent():
     s = state({"a1": flat(0), "a2": flat(0), "b1": flat(3), "b2": flat(0), "f_best": flat(2), "f_ok": flat(1)},
               {"A": ["a1", "a2"], "B": ["b1", "b2"]}, ["f_best", "f_ok"])
-    out = moves.trades(s)
+    out = moves._top_trades(moves._trade_pool(s), moves.TRADE_TOP)
     two = out[out["give"].map(len) == 2]
     assert not two.empty and set(two["fill"]) == {"f_best"}
 
 
 def test_two_for_one_without_free_agents():
     s = state({"a1": flat(-1), "a2": flat(-3), "b1": flat(5), "b2": flat(0)}, {"A": ["a1", "a2"], "B": ["b1", "b2"]}, [])
-    two = moves.trades(s)
+    two = moves._top_trades(moves._trade_pool(s), moves.TRADE_TOP)
     two = two[two["give"].map(len) == 2]
     assert not two.empty and two["fill"].isna().all()
 
@@ -134,7 +134,7 @@ def test_two_for_one_without_free_agents():
 def test_one_for_two_drops_least_costly_player():
     s = state({"a1": flat(1), "a2": flat(3), "a3": flat(-2), "b1": flat(2), "b2": flat(2), "b3": flat(0)},
               {"A": ["a1", "a2", "a3"], "B": ["b1", "b2", "b3"]}, [])
-    out = moves.trades(s)
+    out = moves._top_trades(moves._trade_pool(s), moves.TRADE_TOP)
     row = out[out["get"] == ("b1", "b2")].iloc[0]  # 每個（對象, 收到）只留最佳一筆：給出 a3（負貢獻）
     assert row["give"] == ("a3",) and row["drop"] == "a1"
 
@@ -154,7 +154,7 @@ def test_il_players_are_not_traded():
                             for t, ps in slots.items() for pid, slot in ps])
     s = moves.build_state(players(["a1", "a_il", "b1", "b2", "b_il"]), pd.Series(dtype=float), 41,
                           League("A", rosters), set(), dict.fromkeys(CATEGORIES, 1.0), 1.0, "t")
-    out = moves.trades(s, top=1000)
+    out = moves._top_trades(moves._trade_pool(s), 1000)
     assert not out.empty
     used = {p for col in ("give", "get") for ids in out[col] for p in ids} | set(out["drop"].dropna())
     assert used and not used & {"a_il", "b_il"}
@@ -162,9 +162,9 @@ def test_il_players_are_not_traded():
 
 def test_only_positive_deltas_sorted():
     s = state({"a1": flat(5), "b1": flat(0)}, {"A": ["a1"], "B": ["b1"]}, [])
-    assert moves.trades(s).empty
+    assert moves._top_trades(moves._trade_pool(s), moves.TRADE_TOP).empty
     s2 = state({"a1": flat(0), "a2": flat(1), "b1": flat(4), "b2": flat(2)}, {"A": ["a1", "a2"], "B": ["b1", "b2"]}, [])
-    out = moves.trades(s2)
+    out = moves._top_trades(moves._trade_pool(s2), moves.TRADE_TOP)
     assert (out["delta"] > 0).all() and out["delta"].is_monotonic_decreasing
 
 
@@ -172,7 +172,7 @@ def test_trades_keep_best_row_per_team_and_get():
     # B 只有一人：只有 1 換 1。a1、a2、a3 任一個換 b1 都讓我隊變好；只留 ΔE 最大者（給出最弱的 a1）
     s = state({"a1": flat(0), "a2": flat(1), "a3": flat(1), "b1": flat(4)},
               {"A": ["a1", "a2", "a3"], "B": ["b1"]}, [])
-    out = moves.trades(s, top=1000)
+    out = moves._top_trades(moves._trade_pool(s), 1000)
     assert not out.duplicated(["team", "get"]).any()
     row = out[out["get"] == ("b1",)]
     assert len(row) == 1 and row.iloc[0]["give"] == ("a1",)
@@ -236,7 +236,7 @@ def test_only_one_side_adds_a_free_agent_per_trade():
                "f": flat(1), "g": flat(0.5)},
               {"A": ["a1", "a2", "a3"], "B": ["b1", "b2", "b3"], "C": ["c1"]}, ["f", "g"])
     assert moves._best_free_agent(s, "A") == moves._best_free_agent(s, "B") == "f"
-    out = moves.trades(s, top=10**6)
+    out = moves._top_trades(moves._trade_pool(s), 10**6)
     two = out[out["give"].map(len) == 2]
     assert not two.empty and set(two["fill"]) == {"f"} and two["drop"].map(lambda d: d is None).all()
     r = row(s, ("a3",), ("b1", "b2"))
@@ -266,7 +266,7 @@ def test_unprojected_roster_player_counts_as_zero():
 def test_opponent_with_empty_roster_is_skipped():
     s = state({"a1": flat(-1), "a2": flat(0), "c1": flat(1), "c2": flat(0)},
               {"A": ["a1", "a2"], "B": [], "C": ["c1", "c2"]}, [])
-    out = moves.trades(s, top=1000)
+    out = moves._top_trades(moves._trade_pool(s), 1000)
     assert not out.empty and set(out["team"]) == {"C"}
 
 

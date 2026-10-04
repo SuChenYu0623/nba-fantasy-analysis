@@ -283,11 +283,6 @@ def near_even_trades(pool: pd.DataFrame, top: int = TRADE_TOP) -> pd.DataFrame:
     return _top_trades(pool[pool["dollar_diff"] <= NEAR_EVEN_MAX], top)
 
 
-def trades(state: LeagueState, top: int = TRADE_TOP) -> pd.DataFrame:
-    """不套用兩張表的條件、只去重後的交易（我方 ΔE > 0）前 top 筆。"""
-    return _top_trades(_trade_pool(state), top)
-
-
 @dataclass(frozen=True)
 class Moves:
     """一次計算的完整結果；報告與資料庫共用（web spec §3）。"""
