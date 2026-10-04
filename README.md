@@ -27,7 +27,7 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 | `venv/bin/nba backup` | `pg_dump` 到 `backups/`，保留最近 14 份 |
 
 每次執行都記錄在 `raw.ingest_run`；結束碼非 0 代表 `partial` 或 `failed`，錯誤明細在該表的 `errors` 欄位。`nba update` 的季中快照結果（寫入或略過的原因）記在 `args.inseason`；waiver 與交易建議的結果記在 `args.moves`，寫入時 `counts.moves_run` 為 12（每隊一組）。`league/rosters.csv`、`league/league.json`、`params.json` 的 `moves` 區塊或該季預測不存在時略過建議，不算錯誤；季中快照略過或失敗時仍會重算建議（沒有快照就用季前預測）。
-本週對戰的結果記在 `args.matchup`，寫入時 `counts.matchup_run` 為 1；`league/weeks.csv`、`league/schedule.csv`、名單檔、`league.json`、`params.json` 的 `matchup` 區塊或該季預測不存在，或已過最後一週時略過，不算錯誤；季中快照或交易建議略過、失敗時仍會執行。
+本週對戰的結果記在 `args.matchup`，寫入時 `counts.matchup_run` 為 1；`league/weeks.csv`、`league/schedule.csv`、名單檔、`league.json`、`params.json` 的 `matchup` 區塊（含 `week_spread`）或該季預測不存在，或已過最後一週時略過，不算錯誤；季中快照或交易建議略過、失敗時仍會執行。
 
 ## 分層
 
@@ -64,13 +64,13 @@ venv/bin/pytest
 | `venv/bin/nba-analysis backtest` | 跑兩層回測，寫 `docs/backtests/` 報告與 `projections/params.json`（兩者都 commit） |
 | `venv/bin/nba-analysis backtest-inseason` | 季中更新回測，寫 `docs/backtests/` 報告；同時優於兩個基準時才寫入 `params.json` 的 `inseason` 區塊（兩者都 commit） |
 | `venv/bin/nba-analysis backtest-moves` | 勝率模型校準（隨機聯盟 × 歷史逐週資料）並選波動倍數 k，報告寫到 `docs/backtests/`；通過時把 `moves.variance_scale` 寫入 `params.json`（兩者都 commit） |
-| `venv/bin/nba-analysis backtest-matchup` | 每週對戰勝率校準（隨機聯盟 × 歷史逐日資料，週初與第 4 天開始前兩個檢查點）並選 D 的波動倍數 k，再以同一個 k 檢查本週勝率（每組配對的 W 對該週實際勝負），報告寫到 `docs/backtests/`；類別層級與本週勝率都通過時才把 `matchup.variance_scale` 寫入 `params.json`（兩者都 commit）；任一明顯偏差時結束碼 1、`params.json` 不動（沿用現有 k） |
+| `venv/bin/nba-analysis backtest-matchup` | 每週對戰勝率校準（隨機聯盟 × 歷史逐日資料）：以週初與第 4 天開始前兩個檢查點選 D 的波動倍數 k，再於每一天開始前（7 個檢查點）檢查本週勝率（每組配對的 W 對該週實際勝負），並選放寬係數 a（k_W ＝ k × (1 + a × f²)，f 為本週尚未發生的天數比例；取池化 Brier 最小者），報告寫到 `docs/backtests/`；類別層級與本週勝率都通過時才把 `matchup.variance_scale`、`matchup.week_spread` 寫入 `params.json`（兩者都 commit）；任一明顯偏差時結束碼 1、`params.json` 不動（沿用現有 k 與 a） |
 | `venv/bin/nba-analysis review-list --season 2027` | 列出需要人工檢查上場時間的球員（換隊、新秀、出賽過少） |
 | `venv/bin/nba-analysis project --season 2027` | 用 `params.json` ＋ `projections/adjustments.csv` 算預測，並寫入凍結的季前 prior（開季後只更新 `player_projection`、保留 prior；加 `--force-prior` 才覆寫 prior） |
 | `venv/bin/nba-analysis value --season 2027` | 算分數、整季排名、每場排名（所有球員出賽場數視為相同，不算金額）、拍賣金額，寫入 `projection.player_value`，排名表輸出到 `reports/values_2027.md` |
 | `venv/bin/nba-analysis inseason --season 2027 [--as-of YYYY-MM-DD]` | 產生當日（或指定日）季中快照：剩餘賽季預測與估值（含每場排名）。`nba update` 會自動執行 |
 | `venv/bin/nba-analysis moves --season 2027` | 依 `league/rosters.csv` 對 12 隊各算一次 waiver 與交易建議：每隊新增一組到 `projection.moves_run`／`moves_waiver`／`moves_trade`／`moves_missing`（`team` 為該組的視角隊伍，12 組共用同一個 `run_at`，舊結果保留），並把名單現況整表覆寫到 `league.roster`；我隊的結果寫到 `reports/moves_YYYY-MM-DD.md`；交易分兩張表：全部交易（每個對象、收到組合只留最佳一筆）與金額差 ≤ +$5 的接近等值交易；`nba update` 會自動執行（只寫資料庫，不產報告） |
-| `venv/bin/nba-analysis matchup --season 2027` | 本週 H2H 對戰（設計：`docs/superpowers/specs/2026-10-04-weekly-matchup-design.md`）：依 `league/weeks.csv` 取包含明天的那一週、依 `league/schedule.csv` 取對手，12 隊各算一次 11 類勝率、本週勝率（`matchup_team.win_prob_week`，對手未定為 NULL）與預期勝類數、每日先發（明天起為我方建議）與 streaming（兩者都以本週勝率為目標、同分時比預期勝類數；streaming 只列本週勝率增加至少 0.1%（ΔW ≥ 0.001）的前 10 名；設計修訂：`docs/superpowers/specs/2026-10-04-matchup-win-probability-design.md`），新增一組到 `projection.matchup_run`／`matchup_team`／`matchup_category`／`matchup_lineup`／`matchup_stream`（舊結果保留），並覆寫 `league.roster`；終端機印出我隊摘要（本週勝率、領先／拉鋸／落後的類別數、streaming 的本週勝率變化）；需要 `params.json` 的 `matchup` 區塊；`nba update` 會自動執行（只寫資料庫，不印摘要） |
+| `venv/bin/nba-analysis matchup --season 2027` | 本週 H2H 對戰（設計：`docs/superpowers/specs/2026-10-04-weekly-matchup-design.md`）：依 `league/weeks.csv` 取包含明天的那一週、依 `league/schedule.csv` 取對手，12 隊各算一次 11 類勝率、本週勝率（`matchup_team.win_prob_week`，對手未定為 NULL；各類勝率改用放寬後的 k_W ＝ k × (1 + a × f²)，a 為 `matchup.week_spread`、f 為本週尚未發生的天數比例，越接近週初越保守）與預期勝類數、每日先發（明天起為我方建議）與 streaming（兩者都以本週勝率為目標、同分時比預期勝類數；streaming 只列本週勝率增加至少 0.1%（ΔW ≥ 0.001）的前 10 名；設計修訂：`docs/superpowers/specs/2026-10-04-matchup-win-probability-design.md`），新增一組到 `projection.matchup_run`／`matchup_team`／`matchup_category`／`matchup_lineup`／`matchup_stream`（舊結果保留），並覆寫 `league.roster`；終端機印出我隊摘要（本週勝率、領先／拉鋸／落後的類別數、streaming 的本週勝率變化）；需要 `params.json` 的 `matchup` 區塊（含 `variance_scale` 與 `week_spread`）；`nba update` 會自動執行（只寫資料庫，不印摘要） |
 
 新版本 migration 後，執行 `nba update` / `nba-analysis value` / `nba-analysis moves` / `nba-analysis matchup` 前需先執行 `venv/bin/nba db up`；執行順序為：`nba db up` → `nba-analysis value --season <季>` (填充每場估值) → `nba-analysis moves --season <季>` (寫入 league.roster 與 12 隊資料) → `nba-analysis matchup --season <季>`（寫入本週對戰）。
 
@@ -78,7 +78,7 @@ venv/bin/pytest
 
 聯盟週曆寫在 `league/weeks.csv`（`season`、`week`、`start`、`end`、`playoff`；美東日期、含起訖；週次從 1 連號，前後週不可重疊或有空隙；第 7、17 週為 14 天），對戰賽程寫在 `league/schedule.csv`（`season`、`week`、`team_a`、`team_b`，隊名寫法同 `rosters.csv`）。兩個檔案只有 `matchup` 使用，A、B、C 仍用 `fantasy_weeks.csv` 的週一到週日；季後賽對手確定後再補列，某週沒有列時該週只排先發、不算勝率與 streaming。
 
-每季開幕前依序執行 `nba-analysis backtest` → `nba-analysis backtest-inseason` → `nba-analysis backtest-moves` → `nba-analysis backtest-matchup` → `nba-analysis project --season <季>`；`backtest` 會重寫 `params.json`、移除 `inseason`、`moves` 與 `matchup` 三個區塊，所以之後一定要重跑 `backtest-inseason`、`backtest-moves` 與 `backtest-matchup`（`nba-analysis moves` 需要 `moves` 區塊，`nba-analysis matchup` 需要 `matchup` 區塊）。
+每季開幕前依序執行 `nba-analysis backtest` → `nba-analysis backtest-inseason` → `nba-analysis backtest-moves` → `nba-analysis backtest-matchup` → `nba-analysis project --season <季>`；`backtest` 會重寫 `params.json`、移除 `inseason`、`moves` 與 `matchup` 三個區塊，所以之後一定要重跑 `backtest-inseason`、`backtest-moves` 與 `backtest-matchup`（`nba-analysis moves` 需要 `moves` 區塊，`nba-analysis matchup` 需要含 `week_spread` 的 `matchup` 區塊）。
 
 人工調整只能改上場時間與出賽場數，寫在 `projections/adjustments.csv`。每一列都要填 `reason` 與 `source`。
 

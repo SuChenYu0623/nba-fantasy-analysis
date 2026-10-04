@@ -23,7 +23,7 @@ WEEK1 = [date(2026, 10, 19) + timedelta(days=i) for i in range(7)]
 WEEKS = ("season,week,start,end,playoff\n2027,1,2026-10-19,2026-10-25,false\n"
          "2027,2,2026-10-26,2026-11-01,true\n")
 SCHEDULE = "season,week,team_a,team_b\n" + "".join(f"2027,1,{TEAMS[2 * i]},{TEAMS[2 * i + 1]}\n" for i in range(6))
-PARAMS = {"valuation": {"method": "g"}, "matchup": {"variance_scale": 2.0}}
+PARAMS = {"valuation": {"method": "g"}, "matchup": {"variance_scale": 2.0, "week_spread": 1.0}}
 AS_OF = WEEK1[2]  # 第 1 週週三
 SOURCE = "A 季前預測（2027 季）"
 
@@ -147,6 +147,9 @@ def test_run_skips(env):
     params = p["params.json"]
     params.write_text(json.dumps({"valuation": {"method": "g"}}))
     assert run(env).message == "skipped: params.json has no matchup block; run nba-analysis backtest-matchup"
+    params.write_text(json.dumps({"valuation": {"method": "g"}, "matchup": {"variance_scale": 2.0}}))  # 舊版區塊
+    assert run(env).message == ("skipped: params.json matchup block has no week_spread; "
+                                "run nba-analysis backtest-matchup")
     params.write_text(json.dumps(PARAMS))
     for name in ("weeks.csv", "schedule.csv", "rosters.csv", "league.json"):
         path = p[name]
@@ -156,6 +159,16 @@ def test_run_skips(env):
     truncate_projection(conn)
     r = run(env)
     assert not r.written and r.message.startswith("skipped: ") and "nba-analysis project --season 2027" in r.message
+    assert count(conn, "matchup_run") == 0
+
+
+@pytest.mark.parametrize("spread", [-0.5, "wide", None, float("nan")])
+def test_run_rejects_invalid_week_spread(env, spread):
+    conn, p = env
+    p["params.json"].write_text(json.dumps({"valuation": {"method": "g"},
+                                            "matchup": {"variance_scale": 2.0, "week_spread": spread}}))
+    with pytest.raises(ValueError, match="params.json is invalid"):
+        run(env)
     assert count(conn, "matchup_run") == 0
 
 

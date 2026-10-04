@@ -41,3 +41,9 @@ def week_win_prob(probs) -> np.ndarray:
         shifted = np.concatenate([np.zeros_like(dist[..., :1]), dist[..., :-1]], axis=-1)
         dist = dist * (1 - q) + shifted * q
     return np.round(dist[..., p.shape[-1] // 2 + 1:].sum(axis=-1), WEEK_DECIMALS)
+
+
+def week_scale(k: float, spread: float, f: float) -> float:
+    """本週勝率用的波動倍數 k_W ＝ k × (1 + a × f²)（amendment spec §3.1a）：k 為類別層級的 k*，a 為放寬係數
+    （params.json matchup.week_spread），f 為本週尚未發生的天數 ÷ 本週天數。"""
+    return k * (1 + spread * f ** 2)

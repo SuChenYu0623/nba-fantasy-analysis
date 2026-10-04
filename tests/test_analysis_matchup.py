@@ -4,7 +4,7 @@ import pytest
 from scipy.stats import norm
 
 from analysis.categories import CATEGORIES
-from analysis.matchup import expected_wins, team_amounts, week_win_prob, win_probs
+from analysis.matchup import expected_wins, team_amounts, week_scale, week_win_prob, win_probs
 
 C = len(CATEGORIES)
 
@@ -85,3 +85,9 @@ def test_week_win_prob_is_exact_when_six_categories_are_decided():
     rest = rng.uniform(size=(200, 5))
     assert (week_win_prob(np.concatenate([np.ones((200, 6)), rest], axis=1)) == 1.0).all()
     assert (week_win_prob(np.concatenate([np.zeros((200, 6)), rest], axis=1)) == 0.0).all()
+
+
+def test_week_scale_widens_with_days_left():
+    assert week_scale(2.5, 1.0, 1.0) == pytest.approx(5.0)          # 週初：k × (1 + a)
+    assert week_scale(2.5, 1.0, 0.5) == pytest.approx(3.125)        # 平方：剩一半天數只加 a / 4
+    assert week_scale(2.5, 0.0, 1.0) == 2.5 and week_scale(2.5, 4.0, 0.0) == 2.5

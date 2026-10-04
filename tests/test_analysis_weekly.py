@@ -30,7 +30,7 @@ def stats(**kw) -> np.ndarray:
 
 
 def make(teams, per_game, *, as_of=BEFORE, scheduled=None, actual=None, dnp=None, out_until=None, opponents=None,
-         free_agents=(), tau2=1.0, rank=None) -> weekly.WeekInputs:
+         free_agents=(), tau2=1.0, week_tau2=None, rank=None) -> weekly.WeekInputs:
     ids = [p for members in teams.values() for p in members] + list(free_agents)
     return weekly.WeekInputs(
         days=DAYS, as_of=as_of, teams=teams,
@@ -39,7 +39,7 @@ def make(teams, per_game, *, as_of=BEFORE, scheduled=None, actual=None, dnp=None
         eligibility={p: eligible(ANY) for p in ids},
         scheduled={d: set(ids) for d in DAYS} if scheduled is None else scheduled,
         out_until=out_until or {}, actual=actual or {}, dnp=dnp or {}, pct=PCT, tau2=np.full(C, tau2),
-        free_agents=list(free_agents))
+        week_tau2=np.full(C, tau2 if week_tau2 is None else week_tau2), free_agents=list(free_agents))
 
 
 def team(results, name) -> weekly.TeamWeek:
@@ -170,8 +170,8 @@ def test_recommendation_maximises_week_win_prob_not_expected_wins():
     theirs = weekly.Totals(np.zeros(S), inp.per_game["b"], 0, 1)
 
     def objective(starters):
-        return weekly.objective(weekly.category_probs(
-            inp, weekly.Totals(np.zeros(S), sum(inp.per_game[p] for p in starters), 0, len(starters)), theirs))
+        return weekly.objective(
+            inp, weekly.Totals(np.zeros(S), sum(inp.per_game[p] for p in starters), 0, len(starters)), theirs)
 
     (w_x, e_x), (w_y, e_y) = objective(["z", "x"]), objective(["z", "y"])
     assert w_x > w_y and e_x < e_y  # 讓 x 上場 W 較高、讓 y 上場 E 較高
@@ -234,7 +234,7 @@ def test_build_inputs_from_frames():
                    game("a", BEFORE, 2027, pts=50)])
     adjustments = pd.DataFrame({"return_date": [DAYS[4], None], "minutes": [None, 20.0]}, index=["f", "b"])
     inp = weekly.build_inputs(week, DAYS[1], league, {"A": "B", "B": "A"}, proj, values, players, schedule, games,
-                              adjustments, np.full(C, 2.0))
+                              adjustments, np.full(C, 2.0), 1.0)
     assert inp.days == DAYS and inp.teams == {"A": ["a"], "B": ["b"]}
     assert inp.per_game["a"][STAT_COLUMNS.index("dd")] == 0.25
     assert inp.rank == {"a": 2.0, "b": 1.0, "f": 3.0}
@@ -248,6 +248,27 @@ def test_build_inputs_from_frames():
     assert inp.out_until == {"f": DAYS[4]} and not inp.available("f", DAYS[3]) and inp.available("f", DAYS[4])
     assert inp.pct["fg_pct"] == pytest.approx(0.4)  # IL 的 hurt 不計入聯盟命中率
     assert inp.free_agents == ["f"] and inp.tau2.tolist() == [2.0] * C
+    # as_of（DAYS[1]）已有 b 的 DNP 紀錄，視為已發生：剩 DAYS[2:] 5 天，f ＝ 5/7，k_W ＝ k* × (1 + 1.0 × f²)
+    assert inp.week_tau2 == pytest.approx(np.full(C, 2.0 * (1 + (5 / 7) ** 2)))
+
+
+def test_remaining_fraction_counts_days_not_yet_played():
+    assert weekly.remaining_fraction(DAYS, BEFORE, False) == 1.0          # 週初（as_of 在本週之前）
+    assert weekly.remaining_fraction(DAYS, DAYS[2], False) == 5 / 7       # as_of 當天還沒有逐場紀錄：算未發生
+    assert weekly.remaining_fraction(DAYS, DAYS[2], True) == 4 / 7        # as_of 當天已有紀錄：算已發生
+    assert weekly.remaining_fraction(DAYS, DAYS[5], True) == 1 / 7        # 最後一天開始前
+
+
+def test_week_win_prob_uses_week_scale_but_categories_keep_k():
+    per_game = {"a": stats(pts=12, reb=6), "b": stats(pts=10, reb=5)}
+    narrow = make({"A": ["a"], "B": ["b"]}, per_game)
+    wide = replace(narrow, week_tau2=np.full(C, 4.0))
+    n, w = team(weekly.compute(narrow), "A"), team(weekly.compute(wide), "A")
+    assert w.win_probs.tolist() == n.win_probs.tolist() and w.expected_wins == n.expected_wins  # 各類勝率、E 用 k*
+    mine = weekly.Totals(np.zeros(S), 7 * per_game["a"], 0, 7)
+    theirs = weekly.Totals(np.zeros(S), 7 * per_game["b"], 0, 7)
+    assert w.win_prob_week == week_win_prob(weekly.category_probs(replace(narrow, tau2=np.full(C, 4.0)), mine, theirs))
+    assert 0.5 < w.win_prob_week < n.win_prob_week  # k_W 較大：W 往 0.5 靠
 
 
 def stream_league(free_agents: dict[str, np.ndarray], **kw) -> weekly.WeekInputs:
@@ -315,28 +336,28 @@ def test_gain_from_dropping_alone_is_not_credited_to_free_agent():
 
 def test_delta_is_best_signing_minus_best_move_without_signing():
     # ΔW ＝ W(簽 f 丟 p*) − max(W 不動, max_p W(只丟 p))；p* 使簽 f 後 W 最大（W 相同時 E 較高）
-    inp = drop_league({"star": stats(pts=40, reb=15)}, tau2=30.0)
+    inp = drop_league({"star": stats(pts=40, reb=15)}, tau2=30.0, week_tau2=60.0)  # W 用 k_W、其餘用 k*
     out = team(weekly.compute(inp), "A").streams
     assert out["add"].tolist() == ["star"]
     row = out.iloc[0]
     mine = inp.teams["A"]
     theirs = weekly.Totals(np.zeros(S), 7 * sum(inp.per_game[p] for p in inp.teams["B"]), 0, 28)
 
-    def probs(starters):  # 不到 10 人：每天全部先發
-        return weekly.category_probs(inp, weekly.Totals(np.zeros(S), 7 * sum(inp.per_game[p] for p in starters), 0,
-                                                        7 * len(starters)), theirs)
+    def probs(starters, scale):  # 不到 10 人：每天全部先發
+        return weekly.category_probs(replace(inp, tau2=np.full(C, scale)), weekly.Totals(
+            np.zeros(S), 7 * sum(inp.per_game[p] for p in starters), 0, 7 * len(starters)), theirs)
 
-    def key(v):
-        return week_win_prob(v), v.sum()
+    def key(starters):
+        return week_win_prob(probs(starters, 60.0)), probs(starters, 30.0).sum()
 
-    signed = {p: probs([q for q in mine if q != p] + ["star"]) for p in mine}
+    signed = {p: [q for q in mine if q != p] + ["star"] for p in mine}
     best = max(mine, key=lambda p: key(signed[p]))
-    without = [probs(mine)] + [probs([q for q in mine if q != p]) for p in mine]
+    without = [mine] + [[q for q in mine if q != p] for p in mine]
     baseline = max(without, key=key)
-    assert week_win_prob(baseline) > week_win_prob(without[0])  # 只丟 bad 就比不動好
-    change = signed[best] - baseline
+    assert key(baseline)[0] > key(without[0])[0]  # 只丟 bad 就比不動好
+    change = probs(signed[best], 30.0) - probs(baseline, 30.0)
     assert row["drop"] == best
-    assert row["delta"] == pytest.approx(week_win_prob(signed[best]) - week_win_prob(baseline))
+    assert row["delta"] == pytest.approx(key(signed[best])[0] - key(baseline)[0])
     assert row["gain_cat"] == CATEGORIES[int(change.argmax())]
     assert row["loss_cat"] == (CATEGORIES[int(change.argmin())] if change.min() < 0 else None)
 
