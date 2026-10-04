@@ -192,6 +192,37 @@ def test_backtest_matchup_exit_code_follows_pass(monkeypatch, conn, tmp_path):
     assert ok.exit_code == 0 and "已更新 matchup 區塊（variance_scale = 3.0，week_spread = 1.0）" in ok.output
 
 
+def test_calibrate_replacement_command(monkeypatch, conn, tmp_path):
+    use_db(monkeypatch, conn, tmp_path)
+    seen = {}
+    table = pd.DataFrame({"bin": ["0.5–0.75"], "n": [10], "mean_abs_dscore": [0.6], "mean_abs_dw": [0.011]})
+
+    def fake_run(c, season, params_path, report_dir, run_date):
+        seen.update(season=season, params_path=params_path, report_dir=report_dir)
+        return (cli.replacement.Calibration(0.8123, table, False, 10), {"above": 109, "band_last": 193},
+                tmp_path / "r.md")
+
+    monkeypatch.setattr(cli.replacement, "run", fake_run)
+    result = runner.invoke(cli.app, ["calibrate-replacement", "--season", "2027"])
+    assert result.exit_code == 0, result.output
+    assert seen == {"season": 2027, "params_path": cli.PARAMS_PATH, "report_dir": cli.BACKTEST_DIR}
+    assert "注意：各組平均 |ΔW| 沒有隨 |Δ| 遞增" in result.output
+    assert "valuation.replacement_delta = 0.8123（金額 > $1：第 1–109 名；$1：第 110–193 名）" in result.output
+    assert "nba-analysis value --season 2027" in result.output
+
+
+def test_calibrate_replacement_command_fails_cleanly(monkeypatch, conn, tmp_path):
+    use_db(monkeypatch, conn, tmp_path)
+
+    def refuse(*a):
+        raise ValueError("params.json has no matchup block; run nba-analysis backtest-matchup")
+
+    monkeypatch.setattr(cli.replacement, "run", refuse)
+    result = runner.invoke(cli.app, ["calibrate-replacement", "--season", "2027"])
+    assert result.exit_code == 1 and "backtest-matchup" in result.output
+    assert "Traceback" not in result.output
+
+
 def test_inseason_command_reports_missing_params_cleanly(monkeypatch, conn, tmp_path):
     use_db(monkeypatch, conn, tmp_path)
 

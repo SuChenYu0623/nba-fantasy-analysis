@@ -5,7 +5,7 @@ from pathlib import Path
 import typer
 
 from analysis import data as wh
-from analysis import inseason, moves, weekly
+from analysis import inseason, moves, replacement, weekly
 from analysis.adjustments import AdjustmentError, load_adjustments
 from analysis.backtest import SEEDS, run_backtest
 from analysis.backtest_inseason import run_backtest_inseason
@@ -104,6 +104,22 @@ def backtest_matchup_cmd() -> None:
               f"params.json 未更新，請決定下一步；見 {report}")
     typer.echo(f"params.json 已更新 matchup 區塊（variance_scale = {summary['variance_scale']}，"
                f"week_spread = {summary['week_spread']}）；報告 → {report}")
+
+
+@app.command("calibrate-replacement")
+def calibrate_replacement_cmd(season: int = typer.Option(..., help="目標季（結束年份）")) -> None:
+    """拍賣金額的同級區間 δ：模擬聯盟中換一名球員，本週勝率平均變化達 1% 的分數差；報告寫到 docs/backtests/，
+    並把 valuation.replacement_delta 寫入 params.json（其他區塊保留）。需要 matchup 區塊與該季預測。"""
+    with connect() as conn:
+        try:
+            cal, band, report = replacement.run(conn, season, PARAMS_PATH, BACKTEST_DIR, date.today())
+        except (FileNotFoundError, ValueError) as exc:
+            _fail(str(exc))
+    if not cal.monotonic:
+        typer.echo("注意：各組平均 |ΔW| 沒有隨 |Δ| 遞增，見報告")
+    typer.echo(f"params.json 已更新 valuation.replacement_delta = {cal.delta:.4f}"
+               f"（金額 > $1：第 1–{band['above']} 名；$1：第 {band['above'] + 1}–{band['band_last']} 名）；報告 → {report}")
+    typer.echo(f"接著執行 nba-analysis value --season {season}")
 
 
 @app.command("review-list")
