@@ -4,7 +4,7 @@ import pytest
 from scipy.stats import norm
 
 from analysis.categories import CATEGORIES
-from analysis.matchup import expected_wins, team_amounts, win_probs
+from analysis.matchup import expected_wins, team_amounts, week_win_prob, win_probs
 
 C = len(CATEGORIES)
 
@@ -51,3 +51,37 @@ def test_team_amounts_returns_categories_order_with_shuffled_and_extra_columns()
     x = pd.DataFrame([list(range(C)) + [99.0]], index=["a"], columns=cols + ["extra"])
     shuffled = x[["extra"] + cols[::-1]]
     assert team_amounts(shuffled, ["a"]).tolist() == [float(i) for i in range(C)]
+
+
+def test_week_win_prob_coin_flips_and_sure_things():
+    assert week_win_prob(np.full(C, 0.5)) == pytest.approx(0.5)
+    assert week_win_prob(np.ones(C)) == 1.0 and week_win_prob(np.zeros(C)) == 0.0
+
+
+def test_week_win_prob_hand_examples():
+    five = np.array([1.0] * 5 + [0.0] * 5)
+    assert week_win_prob(np.append(five, 0.3)) == pytest.approx(0.3)  # 第 6 勝只看最後一類
+    assert week_win_prob(np.append(five, 0.5)) == pytest.approx(0.5)  # 已定平手的類別視為勝率 0.5
+    two_tossups = np.array([1.0] * 5 + [0.0] * 4 + [0.5, 0.5])
+    assert week_win_prob(two_tossups) == pytest.approx(0.75)  # 兩類至少贏一類
+    # 6 類各 0.55、5 類各 0.45：與窮舉 2^11 種結果加總一致
+    p = np.array([0.55] * 6 + [0.45] * 5)
+    exact = sum(np.prod(np.where(np.array(bits), p, 1 - p))
+                for bits in np.ndindex(*(2,) * C) if sum(bits) >= 6)
+    assert week_win_prob(p) == pytest.approx(exact)
+
+
+def test_week_win_prob_broadcasts_and_is_monotone():
+    probs = np.full((3, 2, C), 0.5)
+    probs[1] = 0.6
+    probs[2] = 0.7
+    w = week_win_prob(probs)
+    assert w.shape == (3, 2) and np.all(np.diff(w[:, 0]) > 0)
+
+
+def test_week_win_prob_is_exact_when_six_categories_are_decided():
+    # 浮點誤差不可讓穩贏週的 W 變成 0.9999999999999999（否則「W 相同時比 E」會被誤差左右）
+    rng = np.random.default_rng(0)
+    rest = rng.uniform(size=(200, 5))
+    assert (week_win_prob(np.concatenate([np.ones((200, 6)), rest], axis=1)) == 1.0).all()
+    assert (week_win_prob(np.concatenate([np.zeros((200, 6)), rest], axis=1)) == 0.0).all()
