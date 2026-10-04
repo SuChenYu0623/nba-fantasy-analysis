@@ -125,3 +125,42 @@ def test_0008_adds_nullable_win_prob_week_and_downgrades(conn, settings, test_db
     # 0008 之前的執行沒有本週勝率：保留為 NULL
     assert conn.execute("SELECT opponent, expected_wins, win_prob_week FROM projection.matchup_team").fetchall() == [
         ("B", 5.8, None)]
+
+
+def test_moves_trade_opp_delta_column(conn):
+    assert conn.execute(
+        "SELECT data_type, is_nullable FROM information_schema.columns "
+        "WHERE table_schema = 'projection' AND table_name = 'moves_trade' AND column_name = 'opp_delta'"
+    ).fetchall() == [("double precision", "YES")]
+
+
+def test_0009_keeps_main_rows_and_allows_win_win(conn, settings, test_db):
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.set_main_option("sqlalchemy.url", settings.sqlalchemy_url(test_db))
+    truncate_projection(conn)
+    trade = ("INSERT INTO projection.moves_trade (run_id, kind, rank, team, give_ids, get_ids, delta, dollar_diff) "
+             "VALUES (%s, %s, 1, 'B', ARRAY['a1'], ARRAY['b1'], 0.3, 7.5)")
+    command.downgrade(cfg, "0008")
+    try:
+        assert conn.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'projection' "
+                            "AND table_name = 'moves_trade' AND column_name = 'opp_delta'").fetchone() == (0,)
+        run_id = conn.execute(
+            "INSERT INTO projection.moves_run (season, source, team, my_team, variance_scale, expected_wins, "
+            "category_rates, rosters_dirty) VALUES (2027, 's', 'A', 'A', 2.0, 6.0, '{}', false) RETURNING id"
+        ).fetchone()[0]
+        conn.execute(trade, (run_id, "main"))
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(trade, (run_id, "win_win"))
+    finally:
+        command.upgrade(cfg, "head")
+    # 0009 之前的執行：main 列保留，opp_delta 為 NULL
+    assert conn.execute("SELECT kind, delta, opp_delta FROM projection.moves_trade").fetchall() == [("main", 0.3, None)]
+    conn.execute(trade, (run_id, "win_win"))
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(trade, (run_id, "other"))
+    # 降版刪掉 win_win 列，main 列保留
+    command.downgrade(cfg, "0008")
+    try:
+        assert conn.execute("SELECT kind FROM projection.moves_trade").fetchall() == [("main",)]
+    finally:
+        command.upgrade(cfg, "head")
