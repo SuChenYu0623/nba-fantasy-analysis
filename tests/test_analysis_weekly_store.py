@@ -27,10 +27,10 @@ def sample(teams=("A", "B", "C")) -> weekly.Matchup:
                            "gain_cat": ["pts"], "loss_cat": [None]})
     built = {
         "A": weekly.TeamWeek("A", "B", {MON: {"a1": "PG", "a2": "BN"}, TUE: {"a1": "Util"}}, True, a_actual,
-                             a_actual * 2, 1, 1, np.full(C, 0.6), 6.6, stream),
+                             a_actual * 2, 1, 1, np.full(C, 0.6), 0.75, 6.6, stream),
         "B": weekly.TeamWeek("B", "A", {MON: {"b1": "C"}, TUE: {}}, True, np.zeros(S), np.zeros(S), 0, 1,
-                             np.full(C, 0.4), 4.4, weekly._no_streams()),
-        "C": weekly.TeamWeek("C", None, {MON: {}, TUE: {}}, False, np.zeros(S), np.zeros(S), 0, 0, None, None,
+                             np.full(C, 0.4), 0.25, 4.4, weekly._no_streams()),
+        "C": weekly.TeamWeek("C", None, {MON: {}, TUE: {}}, False, np.zeros(S), np.zeros(S), 0, 0, None, None, None,
                              weekly._no_streams()),
     }
     week = LeagueWeek(2027, 3, MON, date(2026, 11, 8), False)

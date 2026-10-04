@@ -1,5 +1,7 @@
-"""每週對戰與先發安排（子專案 D，spec docs/superpowers/specs/2026-10-04-weekly-matchup-design.md §4）。
-以本週對單一對手的預期勝類數 E 為目標：已發生日用實際數據，未發生日用每場預測；12 隊各以自己為我方算一次。"""
+"""每週對戰與先發安排（子專案 D，spec docs/superpowers/specs/2026-10-04-weekly-matchup-design.md §4；
+目標函數依 docs/superpowers/specs/2026-10-04-matchup-win-probability-design.md §3）。
+以本週勝率 W（贏下本週對戰的機率）為目標、W 相同時取預期勝類數 E 較高者：已發生日用實際數據，未發生日用每場預測；
+12 隊各以自己為我方算一次。"""
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -15,7 +17,7 @@ from analysis.categories import CATEGORIES, NEGATIVE, PCT, STAT_COLUMNS
 from analysis.inseason_adjustments import active_adjustments, load_inseason_adjustments
 from analysis.league import League, load_league, write_roster
 from analysis.lineup import BENCH, SLOTS, by_value, eligible, trim
-from analysis.matchup import win_probs
+from analysis.matchup import week_win_prob, win_probs
 from analysis.moves import NoProjectionError, load_moves_params, load_projection, rosters_dirty
 from analysis.projection import TRAIN_SEASONS
 from analysis.valuation import MIN_WEEKS, weekly_variance
@@ -24,6 +26,7 @@ _IDX = {c: i for i, c in enumerate(STAT_COLUMNS)}
 _ZERO = np.zeros(len(STAT_COLUMNS))
 STREAM_SHORTLIST = 30
 STREAM_TOP = 10
+STREAM_MIN_DELTA = 0.001
 STREAM_COLUMNS = ["add", "drop", "add_games", "delta", "gain_cat", "loss_cat"]
 WEEKLY_ADDS = 5
 SUMMARY_STREAMS = 5
@@ -69,6 +72,7 @@ class TeamWeek:
     played: int
     remaining: int
     win_probs: np.ndarray | None         # 各類勝率；對手未定為 None
+    win_prob_week: float | None          # 本週勝率 W；對手未定為 None
     expected_wins: float | None
     streams: pd.DataFrame                # STREAM_COLUMNS
 
@@ -178,16 +182,22 @@ def category_probs(inp: WeekInputs, a: Totals, b: Totals) -> np.ndarray:
                      linear(b.actual + b.future, inp.pct), b.remaining, inp.tau2)
 
 
+def objective(probs: np.ndarray) -> tuple[float, float]:
+    """目標函數（amendment spec §3.2）：(本週勝率 W, 預期勝類數 E)，以 tuple 比較即「W 優先、W 相同時比 E」。"""
+    return float(week_win_prob(probs)), float(probs.sum())
+
+
 def recommend(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], theirs: Totals) -> dict[date, dict[str, str]]:
-    """我方建議（spec §4.3）：as_of 之後由早到晚逐日一次，候選人超過可上場上限時以 trim 移除 E 下降最少的球員。"""
+    """我方建議（amendment spec §3.2）：as_of 之後由早到晚逐日一次，候選人超過可上場上限時以 trim 反覆移除
+    「移除後 W 最高（W 相同時 E 較高）」的球員。"""
     plan = dict(plan)
     for day in inp.days:
         if day <= inp.as_of:
             continue
 
-        def score(starters: list[str]) -> float:
+        def score(starters: list[str]) -> tuple[float, float]:
             trial = plan | {day: dict.fromkeys(starters, "")}
-            return float(category_probs(inp, _totals(inp, trial), theirs).sum())
+            return objective(category_probs(inp, _totals(inp, trial), theirs))
 
         plan[day] = trim(_candidates(inp, ids, day), inp.eligibility, score)
     return plan
@@ -198,11 +208,12 @@ def _no_streams() -> pd.DataFrame:
 
 
 def streams(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], theirs: Totals) -> pd.DataFrame:
-    """Streaming（spec §4.4）。plan 為我方依價值排的陣容；新簽球員從 as_of + 1 起才上場，剩餘場次為 0 的自由球員不列。
-    ΔE(f) ＝ 簽 f 丟 p* 的 E − max(不動、只丟任一人) 的 E；p* 為使簽 f 後 E 最大的可丟球員（只丟人就能得到的改善不算在 f 頭上）。
-    第 1 步：f 的剩餘場次全部先發、p 的剩餘先發全部移除，依簽 f 後的最大 E 取前 STREAM_SHORTLIST 名自由球員（基準相同，不影響排序）；
-    第 2 步：這些人 × 每位可丟球員，受影響的日子依價值重排後重算；只丟 p 的 E 同樣依價值重排，每位 p 算一次。
-    取 ΔE > 0 的前 STREAM_TOP 名；改善／變差最多的類別相對於達成基準的那個陣容。"""
+    """Streaming（amendment spec §3.2）。plan 為我方依價值排的陣容；新簽球員從 as_of + 1 起才上場，剩餘場次為 0 的自由球員不列。
+    ΔW(f) ＝ W(簽 f 丟 p*) − B；p* 為使簽 f 後 W 最大（W 相同時 E 較高）的可丟球員，B ＝ max(W 不動, max_p W(只丟 p))
+    （只丟人就能得到的改善不算在 f 頭上）。比較都用 objective：W 優先、W 相同時比 E。
+    第 1 步：f 的剩餘場次全部先發、p 的剩餘先發全部移除，依簽 f 後的最佳 (W, E) 取前 STREAM_SHORTLIST 名自由球員（基準相同，不影響排序）；
+    第 2 步：這些人 × 每位可丟球員，受影響的日子依價值重排後重算；只丟 p 同樣依價值重排，每位 p 算一次。
+    只列 ΔW ≥ STREAM_MIN_DELTA 的前 STREAM_TOP 名，依 ΔW 由大到小；改善／變差最多的類別為各類勝率相對於達成 B 的那個陣容的變化。"""
     future = [d for d in inp.days if d > inp.as_of]
     open_days = {f: [d for d in future if f in inp.scheduled.get(d, ()) and inp.available(f, d)]
                  for f in inp.free_agents if f in inp.per_game}
@@ -217,7 +228,9 @@ def streams(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], t
     total = base.actual + base.future + add[:, None, :] - drop[None, :, :]
     n = base.remaining + add_games[:, None] - drop_games[None, :]
     rough = win_probs(linear(total, inp.pct), n, linear(theirs.actual + theirs.future, inp.pct), theirs.remaining,
-                      inp.tau2).sum(axis=-1)
+                      inp.tau2)
+    rough_w, rough_e = week_win_prob(rough), rough.sum(axis=-1)
+    best_rough = [max(zip(rough_w[i], rough_e[i])) for i in range(len(fa))]
 
     def relined(roster: list[str], days) -> np.ndarray:
         trial = dict(plan)
@@ -227,18 +240,18 @@ def streams(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], t
 
     without = [category_probs(inp, base, theirs)] + [
         relined([q for q in ids if q != p], [d for d in future if p in plan[d]]) for p in ids]
-    baseline = max(without, key=lambda v: v.sum())
+    baseline = max(without, key=objective)
+    base_w = objective(baseline)[0]
     rows = []
-    for i in np.argsort(-rough.max(axis=1), kind="stable")[:STREAM_SHORTLIST]:
+    for i in sorted(range(len(fa)), key=lambda j: (-best_rough[j][0], -best_rough[j][1]))[:STREAM_SHORTLIST]:
         f = fa[i]
         signed = [relined([q for q in ids if q != p] + [f], [d for d in future if p in plan[d] or d in open_days[f]])
                   for p in ids]
-        best = max(range(len(ids)), key=lambda j: signed[j].sum())
-        change = signed[best] - baseline
-        rows.append({"add": f, "drop": ids[best], "add_games": len(open_days[f]), "delta": float(change.sum()),
-                     "change": change})
+        best = max(range(len(ids)), key=lambda j: objective(signed[j]))
+        rows.append({"add": f, "drop": ids[best], "add_games": len(open_days[f]),
+                     "delta": objective(signed[best])[0] - base_w, "change": signed[best] - baseline})
     out = pd.DataFrame(rows).sort_values("delta", ascending=False, kind="mergesort")
-    out = out[out["delta"] > 0].head(STREAM_TOP).reset_index(drop=True)
+    out = out[out["delta"] >= STREAM_MIN_DELTA].head(STREAM_TOP).reset_index(drop=True)
     out["gain_cat"] = pd.Series([CATEGORIES[int(c.argmax())] if c.max() > 0 else None for c in out["change"]],
                                 dtype=object, index=out.index)
     out["loss_cat"] = pd.Series([CATEGORIES[int(c.argmin())] if c.min() < 0 else None for c in out["change"]],
@@ -260,13 +273,14 @@ def team_week(inp: WeekInputs, team: str, base: dict[str, dict[date, dict[str, s
     if opponent is None:
         t = valued[team]
         return TeamWeek(team, None, _listing(inp, ids, base[team]), False, t.actual, t.actual + t.future,
-                        t.played, t.remaining, None, None, _no_streams())
+                        t.played, t.remaining, None, None, None, _no_streams())
     theirs = valued[opponent]
     plan = recommend(inp, ids, base[team], theirs)
     mine = _totals(inp, plan)
     probs = category_probs(inp, mine, theirs)
+    w, e = objective(probs)
     return TeamWeek(team, opponent, _listing(inp, ids, plan), True, mine.actual, mine.actual + mine.future,
-                    mine.played, mine.remaining, probs, float(probs.sum()), streams(inp, ids, base[team], theirs))
+                    mine.played, mine.remaining, probs, w, e, streams(inp, ids, base[team], theirs))
 
 
 def compute(inp: WeekInputs) -> list[TeamWeek]:

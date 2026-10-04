@@ -1,4 +1,4 @@
-"""每日先發（D spec §4.3）：位置資格、最大匹配、依價值排、依 ΔE 移除多出的人。"""
+"""每日先發（D spec §4.3；目標依 amendment spec §3.2）：位置資格、最大匹配、依價值排、依目標函數移除多出的人。"""
 import math
 from collections.abc import Callable
 
@@ -46,9 +46,10 @@ def by_value(candidates: list[str], rank: dict[str, float], eligibility: dict[st
 
 
 def trim(candidates: list[str], eligibility: dict[str, frozenset[str]],
-         score: Callable[[list[str]], float]) -> dict[str, str]:
-    """候選人超過可上場上限時，在不減少可上場人數的前提下，反覆移除「移除後 score 最高」（E 下降最少）的球員
-    （spec §4.3）。score(starters) 為該日以 starters 全部上場時的本週 E；同分時移除排在後面的人。"""
+         score: Callable[[list[str]], tuple[float, float]]) -> dict[str, str]:
+    """候選人超過可上場上限時，在不減少可上場人數的前提下，反覆移除「移除後 score 最高」的球員（amendment spec §3.2）。
+    score(starters) 為該日以 starters 全部上場時的 (本週勝率 W, 預期勝類數 E)，以 tuple 比較（W 相同時比 E）；
+    完全同分時移除排在後面的人。"""
     limit = len(assign(candidates, eligibility))
     kept = list(candidates)
     while len(kept) > limit:
