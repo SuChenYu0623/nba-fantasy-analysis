@@ -4,7 +4,7 @@
 
 **Goal:** 交易搜尋改為雙方對稱的名單平衡，每筆交易多算「對方 ΔE」；拿掉不限佔優程度的主表，改成「雙贏」表（我方 ΔE > 0 且對方 ΔE ≥ 0）與原本的「接近等值」表，兩張表都帶對方 ΔE，寫入資料庫（migration `0009`）與報告。
 
-**Architecture:** `analysis/moves.py` 的 `_trade_pool` 改成以整數索引陣列向量化列舉候選交易（每筆 8 個位置：給出 2、收到 2、我方補／丟、對方補／丟），2 換 1 先批次算對方 T 的 E 選 T 的丟人，1 換 2 先批次算我方 E 選我方的丟人，再對留下的候選一次算我方 ΔE 與對方 ΔE；`_best_free_agent` 改成可替任一隊挑補人。去重照舊（每個「對象 × 收到」留我方 ΔE 最大者），之後由 `win_win_trades`、`near_even_trades` 從同一份 pool 切出兩張表。migration `0009` 放寬 `projection.moves_trade.kind` 的 CHECK（保留 `main` 給歷史紀錄）並新增 `opp_delta`；`write_moves` 寫 `win_win` 與 `opp_delta`，報告改成兩節並多一欄「對方 ΔE」。
+**Architecture:** `analysis/moves.py` 的 `_trade_pool` 改成以整數索引陣列向量化列舉候選交易（每筆 8 個位置：給出 2、收到 2、我方補／丟、對方補／丟），2 換 1 先批次算對方 T 的 E 選 T 的丟人，1 換 2 先批次算我方 E 選我方的丟人，再對留下的候選一次算我方 ΔE、對方 ΔE 與金額差；`_best_free_agent` 改成可替任一隊挑補人。`_trade_pool` 回傳不去重的候選（只留我方 ΔE > 0），`win_win_trades`、`near_even_trades` 各自先套用自己的條件、再對每個「對象 × 收到」留我方 ΔE 最大者（先篩選、再去重，spec §3.1），最後取前 30。migration `0009` 放寬 `projection.moves_trade.kind` 的 CHECK（保留 `main` 給歷史紀錄）並新增 `opp_delta`；`write_moves` 寫 `win_win` 與 `opp_delta`，報告改成兩節並多一欄「對方 ΔE」。
 
 **Tech Stack:** Python 3.12、pandas、numpy、scipy（既有依賴）、Alembic、psycopg 3、pytest（PostgreSQL `nba_test`）。
 
@@ -20,7 +20,7 @@
 - `analysis` 不 import `ingest`。
 - 對方 ΔE（spec §3.1，逐字）：對方 T 的 E：T 的陣容對其他 11 隊的每週預期勝類數。算法跟我方的 E 相同（C §4），我方陣容要換成交易後的陣容。對方 ΔE ＝ T 交易後的 E − T 交易前的 E。
 - 名單平衡（spec §3.1，逐字）：收到的人比給出的人多：丟掉「丟了 ΔE 損失最小」的非 IL 球員。給出的人比收到的人多：補上「單獨加入時 ΔE 最大」的自由球員。我方本來就照這個規則；對方依自己的 E 做同樣的選擇。補人時，雙方不能選同一位自由球員，我方先選。我方 ΔE 改用 T 平衡後的陣容來計算。
-- 去重（spec §3.1）：每個「對象 × 收到組合」只保留我方 ΔE 最大的一筆，然後才套用兩張表的篩選。
+- 先篩選、再去重（spec §3.1，使用者 2026-10-04 決定）：每張表先套用自己的條件，再在符合條件的排列中，每個「對象 × 收到組合」只保留我方 ΔE 最大的一筆，然後依我方 ΔE 取前 30。
 - 兩張表（spec §3.2）：雙贏（`win_win`）＝ 我方 ΔE > 0 且對方 ΔE ≥ 0；接近等值（`near_even`）＝ 我方 ΔE > 0 且金額差（收到 − 給出）≤ +$5；兩張都依我方 ΔE 由大到小取前 30；同一筆可同時出現在兩張表。常數沿用 `TRADE_TOP = 30`、`NEAR_EVEN_MAX = 5.0`。
 - 資料表（spec §3.3）：`projection.moves_trade.kind` 允許 `main`、`win_win`、`near_even`；既有 `main` 列不動，新的執行只寫 `win_win`、`near_even`。新增 `opp_delta double precision`、可為 NULL，舊資料為 NULL。
 - 報告（spec §3.4）：交易段落兩節，標題逐字為「雙贏交易」與「接近等值的交易（金額差 ≤ +$5）」，兩節都在「ΔE」後多一欄「對方 ΔE」，格式同 ΔE（`+0.123`）。
@@ -30,6 +30,8 @@
   - 對方的最佳自由球員與我方相同，以「交易前的陣容單獨加入該球員、不丟人」時該隊的 E 判斷，每個 T 算一次（`_best_free_agent(state, team)`）。
   - 三種交易組合中，同一筆交易最多只有一方需要補人（2 換 1 是我方補、T 丟；1 換 2 是我方丟、T 補），所以「雙方不能選同一位自由球員」在同一筆交易內自動成立，不另寫排除邏輯（見「待使用者確認」第 1 點）。
   - 丟人選擇同分時取列舉順序在前者（與現行 `drop_duplicates` 保留第一筆的行為相同）。
+  - spec §3.1 的「排列」指同一組收到球員的不同給法：每種（給出, 收到）的補人與丟人由名單平衡規則先決定（我方丟人依我方 E、T 丟人依 T 的 E），每種給法在 pool 裡只有一筆；篩選與去重是在這些給法之間進行，不會為了符合條件改選較差的丟人。
+  - `_trade_pool` 先濾掉我方 ΔE ≤ 0（兩張表都要求 > 0），依我方 ΔE 穩定排序後回傳；去重在 `_top_trades` 裡做（`drop_duplicates(["team", "get"])` 保留第一筆＝我方 ΔE 最大者）。金額差在 `_trade_pool` 內以陣列向量化計算（pool 不去重後列數多，逐列 `reindex` 會太慢）。
   - 對方補／丟的球員只用來算 ΔE，不寫入資料庫、不出現在報告（spec §3.3、§3.4 只要求對方 ΔE；見「待使用者確認」第 2 點）。
   - 雙贏表空的時候，報告該節顯示「（沒有雙贏的交易）」；接近等值表空的時候沿用「（沒有能提升的交易）」。
   - migration `0009` 降版時先刪掉 `kind = 'win_win'` 的列，再把 CHECK 改回 `('main', 'near_even')`（`opp_delta` 欄一併刪除）。
@@ -189,9 +191,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - Consumes: `analysis.matchup.team_amounts`、`win_probs`、`expected_wins`（不變）；`moves._opponents(state) -> (names, mu (11, C), n (11,))`、`moves._evaluate(state, mu_me, n_me, opp_mu, opp_n, team_idx=None, team_mu=None, team_n=None) -> (E (k,), 各類平均勝率 (k, C))`、`moves.current(state)`、`moves._labels`（都不變）。
 - Produces（Task 3 依賴）：
   - `moves.TRADE_COLUMNS = ["team", "give", "get", "fill", "drop", "delta", "opp_delta", "gain_cat", "loss_cat", "dollar_diff"]`。
-  - `moves._trade_pool(state: LeagueState) -> pd.DataFrame`：欄位為 `TRADE_COLUMNS`；只含 `delta > 0`、依 `delta` 由大到小（穩定排序）、`(team, get)` 不重複；`opp_delta` 為 float；`give`／`get` 為 tuple；`fill`／`drop` 為球員 id 或缺值。
+  - `moves._trade_pool(state: LeagueState) -> pd.DataFrame`：欄位為 `TRADE_COLUMNS`；只含 `delta > 0`、依 `delta` 由大到小（穩定排序）；**不去重**：每個（team, give, get）一筆，同一個（team, get）可以有多筆；`opp_delta`、`dollar_diff` 為 float；`give`／`get` 為 tuple；`fill`／`drop` 為球員 id 或缺值。
   - `moves._best_free_agent(state: LeagueState, team: str) -> str | None`（原本的 `(state, opp_mu, opp_n)` 簽名移除）。
-  - 本 task 不動 `_top_trades`、`trades`、`Moves`、`compute`、`write_moves`、`render_report`（`write_moves` 以屬性取值，多出的 `opp_delta` 欄不影響）。
+  - `moves._top_trades(pool, top, max_dollar_gain)` 簽名不變，但改成「先依 `max_dollar_gain` 篩選、再每個（team, get）留第一筆、再取前 top」（Task 3 會再改簽名）；`trades(state, top, max_dollar_gain)` 因此仍回傳去重後的交易。
+  - 本 task 不動 `Moves`、`compute`、`write_moves`、`render_report`（`write_moves` 以屬性取值，多出的 `opp_delta` 欄不影響）。
 
 - [ ] **Step 1: 寫失敗的測試**
 
@@ -328,7 +331,7 @@ def test_opponent_with_empty_roster_is_skipped():
     assert not out.empty and set(out["team"]) == {"C"}
 
 
-def test_pool_has_opp_delta_of_both_signs():
+def test_pool_is_not_deduplicated_and_has_opp_delta_of_both_signs():
     rng = np.random.default_rng(2)
     teams = {t: [f"{t}{i}" for i in range(5)] for t in "ABCD"}
     ids = [p for v in teams.values() for p in v] + ["f1", "f2"]
@@ -338,8 +341,12 @@ def test_pool_has_opp_delta_of_both_signs():
     pool = moves._trade_pool(s)
     assert list(pool.columns) == moves.TRADE_COLUMNS
     assert (pool["delta"] > 0).all() and pool["delta"].is_monotonic_decreasing
-    assert not pool.duplicated(["team", "get"]).any() and np.isfinite(pool["opp_delta"].astype(float)).all()
+    assert np.isfinite(pool["opp_delta"].astype(float)).all()
     assert (pool["opp_delta"] >= 0).any() and (pool["opp_delta"] < 0).any()
+    # 不去重：每個（對象, 給出, 收到）一筆，同一個（對象, 收到）可有多種給法
+    assert not pool.duplicated(["team", "give", "get"]).any() and pool.duplicated(["team", "get"]).any()
+    for r in pool.itertuples(index=False):
+        assert r.dollar_diff == pytest.approx(s.dollars[list(r.get)].sum() - s.dollars[list(r.give)].sum())
 ```
 
 - [ ] **Step 2: 跑測試確認失敗**
@@ -355,7 +362,7 @@ Expected: FAIL — 新測試在讀 `opp_delta` 時 `KeyError`，`test_each_side_
 from itertools import combinations
 ```
 
-把第 152 行 `TRADE_TOP = 30` 起、到 `_trade_pool` 結尾（第 220 行 `return out[TRADE_COLUMNS]`）整段換成下面的程式碼（舊的 `_best_free_agent(state, opp_mu, opp_n)` 與 `_candidates` 整段刪除；`_top_trades` 以後不動）：
+把第 152 行 `TRADE_TOP = 30` 起、到 `_trade_pool` 結尾（第 220 行 `return out[TRADE_COLUMNS]`）整段換成下面的程式碼（舊的 `_best_free_agent(state, opp_mu, opp_n)` 與 `_candidates` 整段刪除；`_top_trades` 見 Step 4）：
 
 ```python
 TRADE_TOP = 30
@@ -410,8 +417,8 @@ def _best(c: np.ndarray, choices: int, score) -> np.ndarray:
 def _trade_pool(state: LeagueState) -> pd.DataFrame:
     """對每個對手 T 列舉 1 換 1、2 換 1、1 換 2（C spec §5.2），雙方都做名單平衡（win-win spec §3.1）：
     2 換 1 我方補我方的最佳自由球員、T 丟掉讓 T 的 E 最大的一人；1 換 2 我方丟掉讓我方 E 最大的一人、T 補 T 的最佳自由球員。
-    每筆算我方 ΔE（T 換成平衡後的陣容）與對方 ΔE（T 對 11 隊的 E，我隊換成交易後的陣容）。
-    只留我方 ΔE > 0、每個（對象, 收到）我方 ΔE 最大的一筆，附金額差（收到 − 給出）；不截斷，供兩張表共用。"""
+    每筆算我方 ΔE（T 換成平衡後的陣容）、對方 ΔE（T 對 11 隊的 E，我隊換成交易後的陣容）與金額差（收到 − 給出）。
+    只留我方 ΔE > 0，依我方 ΔE 由大到小（穩定排序）；不去重、不截斷：兩張表各自先篩選再去重（win-win spec §3.1）。"""
     names, opp_mu, opp_n = _opponents(state)
     mine = state.teams[state.me]
     base_e, base_cats = current(state)
@@ -419,6 +426,7 @@ def _trade_pool(state: LeagueState) -> pd.DataFrame:
     pos, none = {p: i for i, p in enumerate(ids)}, len(ids)
     x = np.vstack([state.x.reindex(ids).fillna(0.0).to_numpy(dtype=float), np.zeros((1, len(CATEGORIES)))])
     label = np.array([*ids, None], dtype=object)
+    dollars = np.append(state.dollars.reindex(ids).fillna(0.0).to_numpy(dtype=float), 0.0)
     mu_me, n_me = team_amounts(state.x, mine), float(len(mine))
     fill = _best_free_agent(state, state.me)
     m = np.array([pos[p] for p in mine], dtype=int)
@@ -464,14 +472,12 @@ def _trade_pool(state: LeagueState) -> pd.DataFrame:
         gain, loss = _labels(cats, base_cats)
         frames.append(pd.DataFrame({"team": team, "give": players(c[:, :2]), "get": players(c[:, 2:4]),
                                     "fill": label[c[:, 4]], "drop": label[c[:, 5]], "delta": e - base_e,
-                                    "opp_delta": theirs_e(c) - opp_base, "gain_cat": gain, "loss_cat": loss}))
+                                    "opp_delta": theirs_e(c) - opp_base, "gain_cat": gain, "loss_cat": loss,
+                                    "dollar_diff": dollars[c[:, 2:4]].sum(axis=1) - dollars[c[:, :2]].sum(axis=1)}))
     if not frames:
         return pd.DataFrame(columns=TRADE_COLUMNS)
     out = pd.concat(frames, ignore_index=True)
-    out = out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort").drop_duplicates(["team", "get"]).copy()
-    out["dollar_diff"] = [state.dollars.reindex(list(g)).fillna(0.0).sum() - state.dollars.reindex(list(v)).fillna(0.0).sum()
-                          for g, v in zip(out["get"], out["give"])]
-    return out[TRADE_COLUMNS]
+    return out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort")[TRADE_COLUMNS]
 ```
 
 說明（給 reviewer）：
@@ -480,8 +486,25 @@ def _trade_pool(state: LeagueState) -> pd.DataFrame:
 - 2 換 1 的 `two` 形狀為 (我隊兩兩組合, 收到, T 的丟人)，最後一軸是 T 的丟人選擇，`_best` 以 T 的 E 選；1 換 2 的 `three` 形狀為 (給出, T 的兩兩組合, 我方丟人)，最後一軸以我方 E 選。之後對留下的候選一次算我方 E、各類勝率與 T 的 E。
 - 我方 E：11 個對手中第 `t` 個換成 T 平衡後的陣容。T 的 E：T 的 11 個對手中我隊（第 `me_at` 個）換成我隊交易後的陣容。
 - `opp_base` 是 T 交易前對 11 隊的 E。
+- `dollars` 與 `x` 同列序（空位為 0），金額差 ＝ 收到兩格的金額和 − 給出兩格的金額和；補入、丟掉的球員不計（與現行定義相同）。
+- 每個（給出, 收到）在 `c` 裡只有一列，所以回傳的 pool 不去重也不會有完全重複的交易。
 
-- [ ] **Step 4: 更新 C spec §5.2**
+- [ ] **Step 4: `_top_trades` 改成先篩選再去重**
+
+`_top_trades` 整段換成（簽名不變；Task 3 會再改）：
+
+```python
+def _top_trades(pool: pd.DataFrame, top: int, max_dollar_gain: float | None) -> pd.DataFrame:
+    """max_dollar_gain 不為 None 時先只留金額差不超過它的交易，再每個（對象, 收到）只留我方 ΔE 最大的一筆，取前 top 筆；
+    fill／drop 的缺值為 None。"""
+    out = pool if max_dollar_gain is None else pool[pool["dollar_diff"] <= max_dollar_gain]
+    out = out.drop_duplicates(["team", "get"]).head(top).reset_index(drop=True)
+    for col in ("fill", "drop"):
+        out[col] = out[col].astype(object).where(out[col].notna(), None)
+    return out
+```
+
+- [ ] **Step 5: 更新 C spec §5.2**
 
 `docs/superpowers/specs/2026-10-03-waiver-trade-design.md` §5.2 的這一行：
 
@@ -495,12 +518,12 @@ def _trade_pool(state: LeagueState) -> pd.DataFrame:
 - 交易後 T 隊陣容同步更新（影響我隊對 T 的勝率）。原本 T 隊不補人、不丟人；2026-10-04 起改為雙方對稱平衡：T 收到的人比給出的多時，丟掉讓 T 的 E 最大的一人；給出的比收到的多時，補上 T 的最佳自由球員（都依 T 自己的 E）。我隊 ΔE 以 T 平衡後的陣容計算，每筆另算對方 ΔE（見 `2026-10-04-win-win-trades-design.md` §3.1）。
 ```
 
-- [ ] **Step 5: 跑測試確認通過**
+- [ ] **Step 6: 跑測試確認通過**
 
 Run: `venv/bin/pytest tests/test_analysis_moves_search.py tests/test_analysis_moves_report.py tests/test_analysis_moves_store.py tests/test_analysis_moves_run.py tests/test_analysis_moves_state.py -v`
 Expected: PASS（`compute`、`write_moves`、`render_report` 還沒改，既有的報告、寫入與 run 測試照舊通過）。
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add analysis/moves.py tests/test_analysis_moves_search.py docs/superpowers/specs/2026-10-03-waiver-trade-design.md
@@ -523,7 +546,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 **Interfaces:**
 - Consumes: Task 1 的 `projection.moves_trade.opp_delta` 與 `kind = 'win_win'`；Task 2 的 `moves._trade_pool(state)`（欄位 `TRADE_COLUMNS`，含 `opp_delta`）。
 - Produces:
-  - `moves._top_trades(pool: pd.DataFrame, top: int) -> pd.DataFrame`（原本的 `max_dollar_gain` 參數移除）。
+  - `moves._top_trades(pool: pd.DataFrame, top: int) -> pd.DataFrame`：pool 已篩選；每個（team, get）留第一筆（我方 ΔE 最大）後取前 top（原本的 `max_dollar_gain` 參數移除）。
   - `moves.win_win_trades(pool: pd.DataFrame, top: int = TRADE_TOP) -> pd.DataFrame`、`moves.near_even_trades(pool: pd.DataFrame, top: int = TRADE_TOP) -> pd.DataFrame`。
   - `moves.trades(state: LeagueState, top: int = TRADE_TOP) -> pd.DataFrame`（原本的 `max_dollar_gain` 參數移除）。
   - `moves.Moves(state, expected_wins, category_rates, waiver, win_win, near_even, rosters_dirty)`：欄位 `trades` 改名為 `win_win`。
@@ -565,6 +588,14 @@ def test_near_even_rule_unchanged_and_carries_opp_delta():
     assert list(out["get"]) == [("b1",), ("b2",)] and list(out["opp_delta"]) == [0.0, 0.3]
     assert list(out.columns) == moves.TRADE_COLUMNS
     assert list(moves.near_even_trades(pool, top=1)["get"]) == [("b1",)]
+
+
+def test_tables_filter_before_dedupe():
+    # 同一個（對象, 收到）有三種給法：我方 ΔE 最大的 a0 讓對方變差、金額差也大；a1 雙贏又接近等值；a2 也符合但我方 ΔE 較小
+    pool = pool_of([0.5, 0.3, 0.25, 0.2], [-0.1, 0.1, 0.3, 0.2], [20.0, 1.0, 0.0, 0.0])
+    pool["get"] = [("b0",), ("b0",), ("b0",), ("b3",)]
+    for table in (moves.win_win_trades(pool), moves.near_even_trades(pool)):
+        assert list(zip(table["give"], table["get"])) == [(("a1",), ("b0",)), (("a3",), ("b3",))]
 ```
 
 **(b)** `tests/test_analysis_moves_report.py`：把 `test_render_report_sections` 與 `test_compute_cuts_both_tables_from_the_full_pool` 兩段（第 22–52 行）整段換成：
@@ -625,12 +656,16 @@ def test_compute_cuts_both_tables_from_the_full_pool():
     e, cats = moves.current(s)
     assert m.state is s and m.expected_wins == e and m.category_rates.equals(cats) and m.rosters_dirty is False
     assert m.waiver.equals(moves.waiver(s))
-    full = moves.trades(s, top=10**6)
-    win = full[full["opp_delta"] >= 0]
-    near = full[full["dollar_diff"] <= moves.NEAR_EVEN_MAX]
-    assert len(win) > 0 and len(near) > 0 and (full["opp_delta"] < 0).any()
-    assert m.win_win.equals(win.head(moves.TRADE_TOP).reset_index(drop=True))
-    assert m.near_even.equals(near.head(moves.TRADE_TOP).reset_index(drop=True))
+    pool = moves._trade_pool(s)
+    keys = ["team", "give", "get", "delta", "opp_delta", "dollar_diff"]
+    win = pool[pool["opp_delta"] >= 0].drop_duplicates(["team", "get"]).head(moves.TRADE_TOP).reset_index(drop=True)
+    near = pool[pool["dollar_diff"] <= moves.NEAR_EVEN_MAX].drop_duplicates(["team", "get"]).head(moves.TRADE_TOP).reset_index(drop=True)
+    assert len(win) > 0 and len(near) > 0
+    assert m.win_win[keys].equals(win[keys]) and m.near_even[keys].equals(near[keys])
+    # 先篩選再去重：有些（對象, 收到）我方 ΔE 最大的給法讓對方變差，但另一種給法雙贏，仍要列在雙贏表
+    best = {(r.team, r.get): r for r in pool.drop_duplicates(["team", "get"]).itertuples(index=False)}
+    rescued = [r for r in m.win_win.itertuples(index=False) if best[(r.team, r.get)].opp_delta < 0]
+    assert rescued and all(r.opp_delta >= 0 and r.give != best[(r.team, r.get)].give for r in rescued)
     assert list(m.win_win.columns) == list(m.near_even.columns) == moves.TRADE_COLUMNS
 ```
 
@@ -685,8 +720,9 @@ Expected: FAIL — `AttributeError: module 'analysis.moves' has no attribute 'wi
 
 ```python
 def _top_trades(pool: pd.DataFrame, top: int) -> pd.DataFrame:
-    """pool（已依我方 ΔE 由大到小排序）的前 top 筆；fill／drop 的缺值為 None。"""
-    out = pool.head(top).reset_index(drop=True)
+    """pool（已依我方 ΔE 由大到小排序、已套用該表的條件）每個（對象, 收到）只留我方 ΔE 最大的一筆後的前 top 筆
+    （先篩選、再去重，win-win spec §3.1）；fill／drop 的缺值為 None。"""
+    out = pool.drop_duplicates(["team", "get"]).head(top).reset_index(drop=True)
     for col in ("fill", "drop"):
         out[col] = out[col].astype(object).where(out[col].notna(), None)
     return out
@@ -703,7 +739,7 @@ def near_even_trades(pool: pd.DataFrame, top: int = TRADE_TOP) -> pd.DataFrame:
 
 
 def trades(state: LeagueState, top: int = TRADE_TOP) -> pd.DataFrame:
-    """兩張表篩選之前的交易（_trade_pool）前 top 筆。"""
+    """不套用兩張表的條件、只去重後的交易（我方 ΔE > 0）前 top 筆。"""
     return _top_trades(_trade_pool(state), top)
 
 
@@ -775,7 +811,7 @@ Expected: 沒有任何輸出（`analysis/`、`ingest/` 不再寫 `main`、不再
 換成
 
 ```markdown
-交易分兩張表：雙贏交易（我方 ΔE > 0 且對方 ΔE ≥ 0）與金額差 ≤ +$5 的接近等值交易，每個對象、收到組合只留我方 ΔE 最大的一筆，兩張表都附對方 ΔE（雙方都做名單平衡；設計：`docs/superpowers/specs/2026-10-04-win-win-trades-design.md`）；
+交易分兩張表：雙贏交易（我方 ΔE > 0 且對方 ΔE ≥ 0）與金額差 ≤ +$5 的接近等值交易，各表先篩選、再對每個對象與收到組合只留我方 ΔE 最大的一筆，兩張表都附對方 ΔE（雙方都做名單平衡；設計：`docs/superpowers/specs/2026-10-04-win-win-trades-design.md`）；
 ```
 
 2. `docs/superpowers/specs/2026-10-03-waiver-trade-design.md`：
@@ -793,7 +829,7 @@ Expected: 沒有任何輸出（`analysis/`、`ingest/` 不再寫 `main`、不再
      新增一行：
 
      ```markdown
-     - 2026-10-04 起拿掉上述不限佔優程度的主表，改為「雙贏」表：去重後只留我方 ΔE > 0 且對方 ΔE ≥ 0 的交易，取我方 ΔE 前 30 名（資料庫 `kind = 'win_win'`；舊的 `main` 列保留不改寫）。接近等值表規則不變，兩張表都附對方 ΔE（`opp_delta`）。見 `2026-10-04-win-win-trades-design.md` §3.2–§3.3。
+     - 2026-10-04 起拿掉上述不限佔優程度的主表，改為「雙贏」表：只留我方 ΔE > 0 且對方 ΔE ≥ 0 的交易，取我方 ΔE 前 30 名（資料庫 `kind = 'win_win'`；舊的 `main` 列保留不改寫）。兩張表都改為先篩選、再去重：在符合條件的給法中，每個「對象 × 收到」只留我方 ΔE 最大的一筆；接近等值表的條件不變。兩張表都附對方 ΔE（`opp_delta`）。見 `2026-10-04-win-win-trades-design.md` §3.2–§3.3。
      ```
 
    - §5.3 第 4 點換成：
@@ -854,8 +890,8 @@ EOF
 ```
 
 - 超過 60 秒：**停下**，把時間給使用者決定。
-- 計畫階段以合成資料（12 隊 × 13 人、300 名自由球員）試算：舊版約 16 秒、本計畫的版本約 13 秒；實際資料若明顯更慢，同樣停下回報。
-- 同時看各隊雙贏表筆數：若多數隊伍是 0 或個位數，連同「待使用者確認」第 3 點一起回報使用者。
+- 計畫階段以合成資料（12 隊 × 13 人、300 名自由球員）試算：舊版約 16 秒、本計畫的版本（pool 不去重、金額差向量化）約 12 秒；實際資料若明顯更慢，同樣停下回報。
+- 同時看各隊雙贏表筆數，一併回報使用者（若多數隊伍是 0 或個位數，特別註明）。
 
 - [ ] **merge 後（使用者決定何時執行）**：`venv/bin/nba db up`（套用 `0009`）→ `venv/bin/nba-analysis moves --season 2027`（寫入第一組 `win_win`／`opp_delta`）。API 端（`nba-fantasy-web`）依 spec §4 處理只有舊 `main` 資料的情況，所以先後順序不影響網頁不壞，但要看到雙贏表需要先完成這兩步。
 
@@ -863,5 +899,5 @@ EOF
 
 1. **「雙方不能補同一位自由球員」實際上不會發生**：目前只有 1 換 1、2 換 1、1 換 2 三種組合，同一筆交易最多只有一方缺人（2 換 1 我方補、對方丟；1 換 2 我方丟、對方補），所以本計畫依「同一筆交易內」解讀，這條規則自動成立，不寫額外的排除邏輯。結果是：1 換 2 時，對方可以補到「我方在 2 換 1 時也會補的那位」自由球員（不同筆交易）。如果你的意思是「對方永遠不能選我方的最佳自由球員」（跨交易排除），需要改規則。
 2. **對方補／丟的是誰不保存、不顯示**：spec 只要求對方 ΔE，所以對方的補人與丟人只用來計算，不寫入資料庫、不出現在報告與網頁。若要讓使用者看到「對方會丟誰／補誰」，需要另加欄位（資料表、API、網頁都要改）。
-3. **先去重、再篩雙贏，可能讓雙贏表偏少**：照 spec，每個「對象 × 收到組合」先只留我方 ΔE 最大的那一筆（通常是對對方最不利的給法），之後才篩對方 ΔE ≥ 0。同一組收到球員如果有「我方少賺一點但對方也變好」的給法，會在去重時被丟掉。計畫階段用隨機小聯盟試算時，雙贏筆數明顯少於接近等值。若實際資料的雙贏表太少，可以改成「先篩對方 ΔE ≥ 0、再去重」，需要你決定。
+3. **（已決定，2026-10-04）先篩選、再去重**：使用者決定每張表先套用自己的條件，再在符合條件的給法中每個「對象 × 收到」只留我方 ΔE 最大的一筆（spec §3.1 已更新），本計畫已照此實作（Task 2 的 `_trade_pool` 不去重、`_top_trades` 篩選後去重；Task 3 `test_tables_filter_before_dedupe`、`test_compute_cuts_both_tables_from_the_full_pool`）。
 4. **對方丟人與補人的細節（與我方對稱）**：對方丟人只從「原本的非 IL 球員、扣掉這筆換出去的人」中選，剛收到的人不會被丟；對方的最佳自由球員以「交易前的陣容加入該球員」時對方的 E 判斷，不依每筆交易重選。這與我方現行規則相同；若希望對方依交易後的陣容重新挑選補人，需要你決定（計算量會增加）。
