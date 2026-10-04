@@ -231,8 +231,9 @@ def test_matchup_command_prints_summary(monkeypatch, conn, tmp_path):
     assert seen["season"] == 2027 and seen["as_of"] == date(2026, 11, 2)
     assert seen["paths"] == (cli.PARAMS_PATH, cli.ROSTERS_PATH, cli.LEAGUE_PATH, cli.WEEKS_PATH, cli.SCHEDULE_PATH,
                              cli.INSEASON_ADJUSTMENTS_PATH)
-    assert "A vs B：預期勝類數 6.60 : 4.40" in result.output and "2026-11-03 先發：Util Alpha" in result.output
-    assert "1. 簽 Free（剩 3 場）丟 a2：ΔE +0.400，改善 pts，變差 —" in result.output
+    assert "A vs B：本週勝率 75%（領先 11 · 拉鋸 0 · 落後 0）" in result.output
+    assert "2026-11-03 先發：Util Alpha" in result.output
+    assert "1. 簽 Free（剩 3 場）丟 a2：本週勝率 +40.0%，改善 pts，變差 —" in result.output
     assert result.output.rstrip().endswith("wrote matchup for season 2027 week 3")
 
 

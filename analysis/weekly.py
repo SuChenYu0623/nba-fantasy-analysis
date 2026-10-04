@@ -30,6 +30,8 @@ STREAM_MIN_DELTA = 0.001
 STREAM_COLUMNS = ["add", "drop", "add_games", "delta", "gain_cat", "loss_cat"]
 WEEKLY_ADDS = 5
 SUMMARY_STREAMS = 5
+GROUPS = ("領先", "拉鋸", "落後")
+LEADING, TRAILING = 0.55, 0.45   # 勝率 > LEADING 為領先、< TRAILING 為落後，其餘（含兩端）為拉鋸
 
 
 @dataclass(frozen=True)
@@ -361,15 +363,13 @@ def write_matchup(conn, m: Matchup) -> int:
     return run_id
 
 
-def label(p: float) -> str | None:
-    """類別取捨（spec §4.5），只供顯示。"""
-    if p >= 0.9:
-        return "穩贏"
-    if p <= 0.1:
-        return "必輸"
-    if 0.3 <= p <= 0.7:
-        return "關鍵"
-    return None
+def group(p: float) -> str:
+    """類別分組（amendment spec §2）：勝率 > 0.55 領先、0.45–0.55（含兩端）拉鋸、< 0.45 落後；只供顯示。"""
+    if p > LEADING:
+        return GROUPS[0]
+    if p >= TRAILING:
+        return GROUPS[1]
+    return GROUPS[2]
 
 
 def _fmt(cat: str, value: float | None) -> str:
@@ -379,7 +379,8 @@ def _fmt(cat: str, value: float | None) -> str:
 
 
 def render_summary(m: Matchup, names: pd.Series) -> str:
-    """終端機摘要（spec §5.2）：我隊的對手、E、11 類勝率與標籤、明天先發、streaming 前 SUMMARY_STREAMS 名。"""
+    """終端機摘要（spec §5.2、amendment spec §3.5）：我隊的對手、本週勝率與三組計數、11 類勝率與分組、明天先發、
+    streaming 前 SUMMARY_STREAMS 名（本週勝率變化，以百分點顯示）。"""
     t, w = m.team(m.my_team), m.week
 
     def name(pid: str) -> str:
@@ -392,9 +393,11 @@ def render_summary(m: Matchup, names: pd.Series) -> str:
     if t.opponent is None:
         lines.append(f"{t.team}：季後賽對手未定（只依價值排先發）")
     else:
-        lines += [f"{t.team} vs {t.opponent}：預期勝類數 {t.expected_wins:.2f} : {len(CATEGORIES) - t.expected_wins:.2f}",
-                  "", "類別      目前      預估   勝率  標籤"]
-        lines += [f"{c:<7} {_fmt(c, a):>8} {_fmt(c, p):>8} {prob:6.2f}  {label(prob) or ''}".rstrip()
+        counts = [sum(group(p) == g for p in t.win_probs) for g in GROUPS]
+        lines += [f"{t.team} vs {t.opponent}：本週勝率 {t.win_prob_week:.0%}（"
+                  + " · ".join(f"{g} {n}" for g, n in zip(GROUPS, counts)) + "）",
+                  "", "類別      目前      預估   勝率  分組"]
+        lines += [f"{c:<7} {_fmt(c, a):>8} {_fmt(c, p):>8} {prob:6.2f}  {group(prob)}"
                   for c, a, p, prob in zip(CATEGORIES, display(t.actual), display(t.projected), t.win_probs)]
     tomorrow = next((d for d in w.days if d > m.as_of), None)
     if tomorrow is not None:
@@ -404,7 +407,7 @@ def render_summary(m: Matchup, names: pd.Series) -> str:
                   f"{tomorrow} 板凳：" + ("、".join(name(p) for p, s in slots.items() if s == BENCH) or "（無）")]
     if t.opponent is not None:
         lines += ["", f"Streaming（每週簽約上限 {WEEKLY_ADDS} 次）："]
-        lines += [f"  {i}. 簽 {name(r.add)}（剩 {r.add_games} 場）丟 {name(r.drop)}：ΔE {r.delta:+.3f}，"
+        lines += [f"  {i}. 簽 {name(r.add)}（剩 {r.add_games} 場）丟 {name(r.drop)}：本週勝率 {r.delta * 100:+.1f}%，"
                   f"改善 {r.gain_cat or '—'}，變差 {r.loss_cat or '—'}"
                   for i, r in enumerate(t.streams.head(SUMMARY_STREAMS).itertuples(index=False), start=1)] or ["  （沒有建議）"]
     return "\n".join(lines)
@@ -456,7 +459,7 @@ def run(conn, season: int, as_of: date, params_path: Path, rosters_path: Path, l
         write_roster(conn, league)
         write_matchup(conn, m)
     mine = m.team(league.my_team)
-    tail = (f"{mine.team} vs {mine.opponent} E = {mine.expected_wins:.2f}" if mine.opponent
+    tail = (f"{mine.team} vs {mine.opponent} W = {mine.win_prob_week:.0%}" if mine.opponent
             else f"{mine.team} has no opponent")
     return RunResult(True, f"wrote matchup for season {season} week {week.week} ({week.start} – {week.end}) "
                            f"from {source}: {tail}", m)

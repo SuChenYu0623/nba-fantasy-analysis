@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import date, timedelta
 
 import numpy as np
@@ -13,6 +14,7 @@ from analysis.store import write_projection, write_values
 from analysis.valuation import VALUE_COLUMNS
 from tests.analysis_support import frame, game
 from tests.support import truncate_projection
+from tests.test_analysis_weekly_store import sample
 
 TEAMS = [f"T{i:02d}" for i in range(12)]
 ROSTERED = [f"p{i:02d}" for i in range(12)]
@@ -88,7 +90,7 @@ def test_run_writes_all_teams(env):
     result = run(env)
     assert result.written and result.matchup.my_team == "T00"
     assert result.message.startswith(f"wrote matchup for season 2027 week 1 (2026-10-19 – 2026-10-25) from {SOURCE}: "
-                                     "T00 vs T01 E = ")
+                                     "T00 vs T01 W = ")
     run_id, *row = conn.execute("SELECT id, season, week, week_start, week_end, as_of, source, my_team, variance_scale, "
                                 "rosters_dirty FROM projection.matchup_run").fetchone()
     assert row == [2027, 1, WEEK1[0], WEEK1[-1], AS_OF, SOURCE, "T00", 2.0, False]
@@ -98,6 +100,7 @@ def test_run_writes_all_teams(env):
     assert teams["T00"][2:] == (2, 5)  # p00 前兩天有實際數據，as_of 起還有 5 場
     w = conn.execute("SELECT win_prob_week FROM projection.matchup_team WHERE team = 'T00'").fetchone()[0]
     assert 0 < w < 1 and w == pytest.approx(result.matchup.team("T00").win_prob_week)
+    assert result.message.endswith(f"T00 vs T01 W = {w:.0%}")
     assert count(conn, "matchup_category") == 12 * len(CATEGORIES)
     pts = conn.execute("SELECT actual, projected FROM projection.matchup_category WHERE team = 'T00' AND category = 'pts'").fetchone()
     assert pts == (60.0, 60.0 + 5 * 10.0)
@@ -168,12 +171,21 @@ def test_render_summary(env):
     result = run(env)
     names = pd.Series({"p00": "Player Zero", "f2": "Free Two"})
     text = weekly.render_summary(result.matchup, names)
-    assert "第 1 週（2026-10-19 – 2026-10-25）" in text and "T00 vs T01：預期勝類數" in text
+    assert "第 1 週（2026-10-19 – 2026-10-25）" in text
+    assert re.search(r"T00 vs T01：本週勝率 \d+%（領先 \d+ · 拉鋸 \d+ · 落後 \d+）", text)
     assert "2026-10-22 先發：" in text and "Player Zero" in text
-    assert "Streaming（每週簽約上限 5 次）：" in text and "1. 簽 Free Two（剩 4 場）丟 Player Zero" in text
+    assert "Streaming（每週簽約上限 5 次）：" in text and "1. 簽 Free Two（剩 4 場）丟 Player Zero：本週勝率 +" in text
     assert sum(line.startswith(c) for line in text.splitlines() for c in CATEGORIES) == len(CATEGORIES)
 
 
-def test_label():
-    assert [weekly.label(p) for p in (0.95, 0.9, 0.8, 0.7, 0.5, 0.3, 0.2, 0.1, 0.0)] == [
-        "穩贏", "穩贏", None, "關鍵", "關鍵", "關鍵", None, "必輸", "必輸"]
+def test_group_thresholds_include_both_ends_in_tossup():
+    assert [weekly.group(p) for p in (1.0, 0.56, 0.55, 0.5, 0.45, 0.44, 0.0)] == [
+        "領先", "領先", "拉鋸", "拉鋸", "拉鋸", "落後", "落後"]
+
+
+def test_render_summary_counts_groups_and_shows_points():
+    m = sample()
+    text = weekly.render_summary(m, pd.Series({"a1": "Alpha", "f1": "Free"}))
+    assert "A vs B：本週勝率 75%（領先 11 · 拉鋸 0 · 落後 0）" in text
+    assert "1. 簽 Free（剩 3 場）丟 a2：本週勝率 +40.0%，改善 pts，變差 —" in text
+    assert "穩贏" not in text and "ΔE" not in text
