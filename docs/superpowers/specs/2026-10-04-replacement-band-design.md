@@ -1,7 +1,7 @@
 # 拍賣金額改以「同級區間」定替補線 — 設計文件
 
 - 日期：2026-10-04
-- 狀態：設計中
+- 狀態：已實作
 - 修訂對象：`2026-10-03-preseason-valuation-design.md` 的金額公式（`auction_dollars`），以及季中估值的同一公式。
 - 範圍：只改 analysis；API 與網頁的 `dollars` 欄位不變。
 
@@ -53,7 +53,8 @@
 ## 5. 執行順序與失敗處理
 
 - 季前順序改為：`backtest` → `backtest-inseason` → `backtest-moves` → `backtest-matchup` → `project` → **`calibrate-replacement`** → `value`。
-- `value` 與季中快照讀取 `valuation.replacement_delta`；缺少時拒絕執行，並提示先跑 `calibrate-replacement`。
+- `value` 與季中快照讀取 `valuation.replacement_delta`；缺少時 `value` 結束碼 1、季中快照略過（`nba update` 不算錯誤），兩者都提示先跑 `calibrate-replacement`。
+- δ 季中不重新校準：季前算好後沿用，要重算由使用者手動重跑 `calibrate-replacement`。`moves` 的「接近等值」門檻（金額差 ≤ $5）不變。
 - `nba-analysis backtest` 重寫 `params.json` 時，要保留 `valuation.replacement_delta`。
 
 ## 6. 測試
@@ -63,7 +64,7 @@
 | 金額公式 | δ ＝ 0 與現行公式相同；前 156 人加總為 $2400；同級區間內為 $1、區間以下為 $0；手算的小例子 |
 | check_dollars | 改成驗證新規則 |
 | 校準 | 合成資料中「分數差越大、勝率影響越大」時能找出 δ；1% 的插值計算；缺 matchup 區塊時拒絕執行 |
-| value／季中 | 讀取 δ；缺少時的錯誤訊息 |
+| value／季中 | 讀取 δ；`value` 缺少時結束碼 1 並提示，季中快照缺少時略過 |
 | backtest | 重寫 params.json 時保留 replacement_delta |
 
 ## 7. 不在本期範圍

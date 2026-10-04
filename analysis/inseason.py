@@ -14,7 +14,7 @@ from analysis.categories import STAT_COLUMNS
 from analysis.inseason_adjustments import active_adjustments, load_inseason_adjustments
 from analysis.projection import PCT_STATS, RATE_STATS, TARGET_PREFIX, TRAIN_SEASONS, position_group, primary_positions
 from analysis.store import INSEASON_COLUMNS, params_hash, read_prior, write_snapshot
-from analysis.valuation import add_per_game, check_dollars, value_players, weekly_variance
+from analysis.valuation import add_per_game, check_dollars, load_replacement_delta, value_players, weekly_variance
 
 ET = ZoneInfo("America/New_York")
 SEASON_START_MONTH = 7
@@ -190,6 +190,10 @@ def run(conn, season: int, as_of: date, params_path: Path, adjustments_path: Pat
     params, method = load_inseason_params(params_path)
     if params is None:
         return RunResult(False, "skipped: params.json has no inseason block; run nba-analysis backtest-inseason")
+    delta = load_replacement_delta(params_path)
+    if delta is None:
+        return RunResult(False, "skipped: params.json has no valuation.replacement_delta; "
+                                f"run nba-analysis calibrate-replacement --season {season}")
 
     games, players = wh.load_games(conn), wh.load_players(conn)
     roster = players[players["on_current_roster"].astype(bool)]
@@ -205,7 +209,7 @@ def run(conn, season: int, as_of: date, params_path: Path, adjustments_path: Pat
     window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
     tau2 = weekly_variance(window) if method == "g" else None
     weeks = remaining_weeks(wh.load_fantasy_weeks(conn), season, as_of)
-    values = value_players(proj, weeks, method, tau2)
+    values = value_players(proj, weeks, method, tau2, replacement_delta=delta)
     check_dollars(values)
     values = add_per_game(values, proj, weeks, method, tau2)
     write_snapshot(conn, season, as_of, proj, values, params_hash(params_path, adjustments_path))

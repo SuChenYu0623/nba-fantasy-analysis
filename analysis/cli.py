@@ -17,7 +17,7 @@ from analysis.inseason_adjustments import InseasonAdjustmentError
 from analysis.projection import TRAIN_SEASONS, ProjectionParams, project_with_prior
 from analysis.review import current_players, missing_bios, review_list
 from analysis.store import params_hash, read_prior, read_projection, write_prior, write_projection, write_values
-from analysis.valuation import add_per_game, check_dollars, value_players, weekly_variance
+from analysis.valuation import add_per_game, check_dollars, load_replacement_delta, value_players, weekly_variance
 
 ROOT = Path(__file__).resolve().parent.parent
 PARAMS_PATH = ROOT / "projections" / "params.json"
@@ -172,8 +172,11 @@ def value(season: int = typer.Option(..., help="目標季（結束年份）")) -
     """算分數、整季排名、每場排名、拍賣金額，寫入 projection.player_value 並輸出 reports/values_{season}.md。"""
     try:
         _, method = load_params(PARAMS_PATH)
+        delta = load_replacement_delta(PARAMS_PATH)
     except (FileNotFoundError, ValueError) as exc:
         _fail(str(exc))
+    if delta is None:
+        _fail(f"params.json 沒有 valuation.replacement_delta，請先執行 nba-analysis calibrate-replacement --season {season}")
     with connect() as conn:
         proj = read_projection(conn, season)
         if proj.empty:
@@ -183,7 +186,7 @@ def value(season: int = typer.Option(..., help="目標季（結束年份）")) -
         weeks = wh.load_player_weeks(conn)
         window = weeks[(weeks["season"] >= season - TRAIN_SEASONS) & (weeks["season"] < season)]
         tau2 = weekly_variance(window) if method == "g" else None
-        values = value_players(proj, week_counts[season], method, tau2)
+        values = value_players(proj, week_counts[season], method, tau2, replacement_delta=delta)
         try:
             check_dollars(values)
         except ValueError as exc:

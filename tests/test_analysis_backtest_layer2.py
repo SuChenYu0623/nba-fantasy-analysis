@@ -124,6 +124,30 @@ def test_run_backtest_writes_report_and_params(monkeypatch, tmp_path):
     assert params["report"] == "docs/backtests/2026-10-03-backtest.md"
     assert ProjectionParams(**params["projection"])
     assert params["valuation"]["method"] in ("g", "z")
+    assert "replacement_delta" not in params["valuation"]
+
+
+def test_run_backtest_keeps_replacement_delta(monkeypatch, tmp_path):
+    _patch_loaders(monkeypatch, *_league_inputs())
+    params_path = tmp_path / "projections" / "params.json"
+    params_path.parent.mkdir()
+    params_path.write_text(json.dumps({"valuation": {"method": "z", "replacement_delta": 0.8},
+                                       "matchup": {"variance_scale": 2.5, "week_spread": 0.5}}))
+    params = bt.run_backtest(None, tmp_path / "docs" / "backtests", params_path, date(2026, 10, 3),
+                             seeds=1, targets=(2026,))
+    assert params["valuation"]["replacement_delta"] == 0.8
+    assert "matchup" not in params
+    assert json.loads(params_path.read_text()) == params
+
+
+def test_kept_valuation_ignores_missing_or_unreadable_params(tmp_path):
+    path = tmp_path / "params.json"
+    assert bt.kept_valuation(path) == {}
+    for text in ("not json", "[]", json.dumps({"projection": {}}), json.dumps({"valuation": {"method": "g"}})):
+        path.write_text(text)
+        assert bt.kept_valuation(path) == {}
+    path.write_text(json.dumps({"valuation": {"method": "g", "replacement_delta": 0.8}}))
+    assert bt.kept_valuation(path) == {"replacement_delta": 0.8}
 
 
 def test_run_backtest_fails_fast_on_missing_week_counts(monkeypatch, tmp_path):
