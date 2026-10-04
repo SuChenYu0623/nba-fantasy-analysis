@@ -247,10 +247,10 @@ def run_backtest_matchup(conn, report_dir: Path, params_path: Path, run_date: da
         "- 實際結果：該週贏的類別多於輸的記 1、少於記 0、相同記 0.5（平手的類別不算贏也不算輸）。",
         f"- 樣本為每組配對一筆，每一天開始前各一個檢查點（共 {len(WEEK_CHECKPOINTS)} 個）、所有季池化；"
         "k* 沿用上面以類別層級選出的值，a 由下表選出。",
-        f"## 各放寬係數 a 的本週勝率池化 Brier（{len(WEEK_CHECKPOINTS)} 個檢查點、所有季；基準為一律預測 0.5）",
+        f"## 各放寬係數 a 的本週勝率池化 Brier（{len(WEEK_CHECKPOINTS)} 個檢查點、所有季）",
         _table(pd.DataFrame({"a": WEEK_SPREAD_GRID,
                              "Brier": [_week_brier(samples, targets, k_star, a) for a in WEEK_SPREAD_GRID]})),
-        f"選定 a ＝ {spread}（同分取較小的 a）。",
+        f"選定 a ＝ {spread}（選 Brier 最小者；同分時取較小的 a）。",
         *week_sections,
         f"## 判定：{'通過' if passed else '明顯偏差'}",
         f"- 類別層級：{'通過' if category_ok else '明顯偏差'}。池化資料在 k* 下、且每季在跨季選出的 k 下，"

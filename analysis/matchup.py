@@ -7,7 +7,7 @@ from scipy.stats import norm
 from analysis.categories import CATEGORIES
 
 # 本週勝率四捨五入到 1e-12：同一週的不同陣容在穩贏（或必輸）時 W 應完全相同，逐類卷積的浮點誤差（約 1e-16）
-# 不可影響「W 相同時比 E」與「只列 ΔW > 0」。
+# 不可影響「W 相同時比 E」與「只列 ΔW ≥ STREAM_MIN_DELTA」。
 WEEK_DECIMALS = 12
 
 

@@ -19,7 +19,7 @@ from analysis.categories import CATEGORIES, NEGATIVE, PCT, STAT_COLUMNS
 from analysis.inseason_adjustments import active_adjustments, load_inseason_adjustments
 from analysis.league import League, load_league, write_roster
 from analysis.lineup import BENCH, SLOTS, by_value, eligible, trim
-from analysis.matchup import week_scale, week_win_prob, win_probs
+from analysis.matchup import WEEK_DECIMALS, week_scale, week_win_prob, win_probs
 from analysis.moves import NoProjectionError, load_moves_params, load_projection, rosters_dirty
 from analysis.projection import TRAIN_SEASONS
 from analysis.valuation import MIN_WEEKS, weekly_variance
@@ -269,7 +269,7 @@ def streams(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], t
                   for p in ids]
         scores = [objective(inp, t, theirs) for t in signed]
         best = max(range(len(ids)), key=scores.__getitem__)
-        rows.append({"add": f, "drop": ids[best], "add_games": len(open_days[f]), "delta": scores[best][0] - base_w,
+        rows.append({"add": f, "drop": ids[best], "add_games": len(open_days[f]), "delta": round(scores[best][0] - base_w, WEEK_DECIMALS),
                      "change": category_probs(inp, signed[best], theirs) - base_probs})
     out = pd.DataFrame(rows).sort_values("delta", ascending=False, kind="mergesort")
     out = out[out["delta"] >= STREAM_MIN_DELTA].head(STREAM_TOP).reset_index(drop=True)

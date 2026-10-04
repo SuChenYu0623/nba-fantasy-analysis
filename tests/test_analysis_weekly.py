@@ -387,3 +387,14 @@ def test_stream_below_minimum_delta_is_not_listed(monkeypatch):
     assert 0 < ok_delta < out.iloc[0]["delta"]
     monkeypatch.setattr(weekly, "STREAM_MIN_DELTA", ok_delta + 1e-9)
     assert team(weekly.compute(inp), "A").streams["add"].tolist() == ["star"]
+
+
+def test_stream_delta_exactly_at_minimum_is_kept(monkeypatch):
+    # ΔW 是兩個已四捨五入的 W 相減：0.051 − 0.05 ＝ 0.000999…（浮點），須再四捨五入，剛好等於門檻時才不會被排除
+    assert 0.051 - 0.05 < 0.001
+    inp = stream_league({"star": stats(pts=40, reb=15)})
+    pts = STAT_COLUMNS.index("pts")
+    real = weekly.objective
+    monkeypatch.setattr(weekly, "objective", lambda i, a, b: (0.051 if a.future[pts] > 300 else 0.05, real(i, a, b)[1]))
+    out = team(weekly.compute(inp), "A").streams
+    assert out["add"].tolist() == ["star"] and out.iloc[0]["delta"] == 0.001
