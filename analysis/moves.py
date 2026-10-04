@@ -264,19 +264,28 @@ def _trade_pool(state: LeagueState) -> pd.DataFrame:
     return out[out["delta"] > 0].sort_values("delta", ascending=False, kind="mergesort")[TRADE_COLUMNS]
 
 
-def _top_trades(pool: pd.DataFrame, top: int, max_dollar_gain: float | None) -> pd.DataFrame:
-    """max_dollar_gain 不為 None 時先只留金額差不超過它的交易，再每個（對象, 收到）只留我方 ΔE 最大的一筆，取前 top 筆；
-    fill／drop 的缺值為 None。"""
-    out = pool if max_dollar_gain is None else pool[pool["dollar_diff"] <= max_dollar_gain]
-    out = out.drop_duplicates(["team", "get"]).head(top).reset_index(drop=True)
+def _top_trades(pool: pd.DataFrame, top: int) -> pd.DataFrame:
+    """pool（已依我方 ΔE 由大到小排序、已套用該表的條件）每個（對象, 收到）只留我方 ΔE 最大的一筆後的前 top 筆
+    （先篩選、再去重，win-win spec §3.1）；fill／drop 的缺值為 None。"""
+    out = pool.drop_duplicates(["team", "get"]).head(top).reset_index(drop=True)
     for col in ("fill", "drop"):
         out[col] = out[col].astype(object).where(out[col].notna(), None)
     return out
 
 
-def trades(state: LeagueState, top: int = TRADE_TOP, max_dollar_gain: float | None = None) -> pd.DataFrame:
-    """交易建議（spec §5.2）：_trade_pool 的前 top 筆；max_dollar_gain 見 _top_trades。"""
-    return _top_trades(_trade_pool(state), top, max_dollar_gain)
+def win_win_trades(pool: pd.DataFrame, top: int = TRADE_TOP) -> pd.DataFrame:
+    """雙贏表（win-win spec §3.2）：我方 ΔE > 0（pool 已保證）且對方 ΔE ≥ 0，依我方 ΔE 取前 top 筆。"""
+    return _top_trades(pool[pool["opp_delta"] >= 0], top)
+
+
+def near_even_trades(pool: pd.DataFrame, top: int = TRADE_TOP) -> pd.DataFrame:
+    """接近等值表（win-win spec §3.2）：我方 ΔE > 0（pool 已保證）且金額差 ≤ NEAR_EVEN_MAX，依我方 ΔE 取前 top 筆。"""
+    return _top_trades(pool[pool["dollar_diff"] <= NEAR_EVEN_MAX], top)
+
+
+def trades(state: LeagueState, top: int = TRADE_TOP) -> pd.DataFrame:
+    """不套用兩張表的條件、只去重後的交易（我方 ΔE > 0）前 top 筆。"""
+    return _top_trades(_trade_pool(state), top)
 
 
 @dataclass(frozen=True)
@@ -286,17 +295,16 @@ class Moves:
     expected_wins: float
     category_rates: pd.Series
     waiver: pd.DataFrame
-    trades: pd.DataFrame
+    win_win: pd.DataFrame
     near_even: pd.DataFrame
     rosters_dirty: bool
 
 
 def compute(state: LeagueState, rosters_dirty: bool) -> Moves:
-    """算一次：該隊戰力、waiver、全部交易、接近等值交易（C spec §5）；交易只搜尋一次，兩張表由同一份結果切出。"""
+    """算一次：該隊戰力、waiver、雙贏與接近等值交易（C spec §5、win-win spec §3.2）；交易只搜尋一次，兩張表由同一份結果切出。"""
     e, cats = current(state)
     pool = _trade_pool(state)
-    return Moves(state, e, cats, waiver(state), _top_trades(pool, TRADE_TOP, None),
-                 _top_trades(pool, TRADE_TOP, NEAR_EVEN_MAX), rosters_dirty)
+    return Moves(state, e, cats, waiver(state), win_win_trades(pool), near_even_trades(pool), rosters_dirty)
 
 
 def _category(label: str) -> str | None:
@@ -323,10 +331,10 @@ def write_moves(conn, season: int, m: Moves, my_team: str) -> int:
             )
             cur.executemany(
                 "INSERT INTO projection.moves_trade (run_id, kind, rank, team, give_ids, get_ids, fill_id, drop_id, "
-                "delta, gain_cat, loss_cat, dollar_diff) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                [(run_id, kind, i, r.team, list(r.give), list(r.get), r.fill, r.drop, float(r.delta),
+                "delta, opp_delta, gain_cat, loss_cat, dollar_diff) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                [(run_id, kind, i, r.team, list(r.give), list(r.get), r.fill, r.drop, float(r.delta), float(r.opp_delta),
                   _category(r.gain_cat), _category(r.loss_cat), float(r.dollar_diff))
-                 for kind, df in (("main", m.trades), ("near_even", m.near_even))
+                 for kind, df in (("win_win", m.win_win), ("near_even", m.near_even))
                  for i, r in enumerate(df.itertuples(index=False), start=1)],
             )
             cur.executemany(
@@ -341,7 +349,7 @@ def _names(ids, names: pd.Series) -> str:
 
 
 def render_report(m: Moves, names: pd.Series, run_date: date) -> str:
-    """報告（C spec §5.3）。"""
+    """報告（C spec §5.3；交易兩節見 win-win spec §3.4）。"""
     state = m.state
     lines = [f"# {run_date} Waiver 與交易建議", "", f"- 資料來源：{state.source}", f"- 我隊：{state.me}",
              f"- 波動倍數 k：{state.variance_scale}"]
@@ -353,12 +361,14 @@ def render_report(m: Moves, names: pd.Series, run_date: date) -> str:
     lines += ["", "## Waiver 建議", "", "| 撿 | 丟 | ΔE | 改善最多 | 變差最多 |", "|---|---|---|---|---|"]
     lines += [f"| {_names([r.add], names)} | {_names([r.drop], names)} | {r.delta:+.3f} | {r.gain_cat} | {r.loss_cat} |"
               for r in m.waiver.itertuples(index=False)] or ["| （沒有能提升的 waiver） | | | | |"]
-    for title, df in (("交易建議", m.trades), (f"接近等值的交易（金額差 ≤ +${NEAR_EVEN_MAX:.0f}）", m.near_even)):
-        lines += ["", f"## {title}", "", "| 對象 | 給出 | 收到 | 補入 | 丟掉 | ΔE | 改善最多 | 變差最多 | 金額差 |",
-                  "|---|---|---|---|---|---|---|---|---|"]
+    for title, df, empty in (("雙贏交易", m.win_win, "（沒有雙贏的交易）"),
+                             (f"接近等值的交易（金額差 ≤ +${NEAR_EVEN_MAX:.0f}）", m.near_even, "（沒有能提升的交易）")):
+        lines += ["", f"## {title}", "", "| 對象 | 給出 | 收到 | 補入 | 丟掉 | ΔE | 對方 ΔE | 改善最多 | 變差最多 | 金額差 |",
+                  "|---|---|---|---|---|---|---|---|---|---|"]
         lines += [f"| {r.team} | {_names(r.give, names)} | {_names(r.get, names)} | {_names([r.fill], names) or '—'} | "
-                  f"{_names([r.drop], names) or '—'} | {r.delta:+.3f} | {r.gain_cat} | {r.loss_cat} | {r.dollar_diff:+.1f} |"
-                  for r in df.itertuples(index=False)] or ["| （沒有能提升的交易） | | | | | | | | |"]
+                  f"{_names([r.drop], names) or '—'} | {r.delta:+.3f} | {r.opp_delta:+.3f} | {r.gain_cat} | {r.loss_cat} | "
+                  f"{r.dollar_diff:+.1f} |"
+                  for r in df.itertuples(index=False)] or [f"| {empty} | | | | | | | | | |"]
     lines += ["", "## 名單上找不到預測的球員", ""]
     lines += [f"- {_names([p], names)}（{team}，{p}）" for p, team in state.missing] or ["- （無）"]
     return "\n".join(lines) + "\n"

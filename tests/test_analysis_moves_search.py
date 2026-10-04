@@ -178,12 +178,12 @@ def test_trades_keep_best_row_per_team_and_get():
     assert len(row) == 1 and row.iloc[0]["give"] == ("a1",)
 
 
-def test_trades_max_dollar_gain_filters():
+def test_near_even_filters_by_dollar_diff():
     s = state({"a1": flat(0), "a2": flat(0), "b1": flat(4), "b2": flat(3)}, {"A": ["a1", "a2"], "B": ["b1", "b2"]}, [],
               {"a1": 10.0, "a2": 10.0, "b1": 30.0, "b2": 12.0})
-    full = moves.trades(s, top=1000)
-    near = moves.trades(s, top=1000, max_dollar_gain=5.0)
-    assert (full["dollar_diff"] > 5.0).any() and not near.empty
+    pool = moves._trade_pool(s)
+    near = moves.near_even_trades(pool, top=1000)
+    assert (pool["dollar_diff"] > 5.0).any() and not near.empty
     assert (near["dollar_diff"] <= 5.0).all() and set(near["get"]) == {("b2",)}
 
 
@@ -286,3 +286,34 @@ def test_pool_is_not_deduplicated_and_has_opp_delta_of_both_signs():
     assert not pool.duplicated(["team", "give", "get"]).any() and pool.duplicated(["team", "get"]).any()
     for r in pool.itertuples(index=False):
         assert r.dollar_diff == pytest.approx(s.dollars[list(r.get)].sum() - s.dollars[list(r.give)].sum())
+
+
+def pool_of(deltas, opp, dollars) -> pd.DataFrame:
+    n = len(deltas)
+    return pd.DataFrame({"team": ["B"] * n, "give": [(f"a{i}",) for i in range(n)], "get": [(f"b{i}",) for i in range(n)],
+                         "fill": [np.nan] * n, "drop": [np.nan] * n, "delta": deltas, "opp_delta": opp,
+                         "gain_cat": ["pts"] * n, "loss_cat": ["—"] * n, "dollar_diff": dollars})
+
+
+def test_win_win_keeps_non_negative_opponent_delta_in_order():
+    pool = pool_of([0.5, 0.4, 0.3, 0.2], [-0.01, 0.0, 0.3, 0.1], [50.0, 0.0, 5.0, 6.0])
+    out = moves.win_win_trades(pool)
+    assert list(out["get"]) == [("b1",), ("b2",), ("b3",)] and list(out["opp_delta"]) == [0.0, 0.3, 0.1]
+    assert out["fill"].tolist() == [None] * 3 and out["drop"].tolist() == [None] * 3
+    assert list(moves.win_win_trades(pool, top=2)["get"]) == [("b1",), ("b2",)]
+
+
+def test_near_even_rule_unchanged_and_carries_opp_delta():
+    pool = pool_of([0.5, 0.4, 0.3, 0.2], [-0.01, 0.0, 0.3, 0.1], [50.0, 0.0, 5.0, 6.0])
+    out = moves.near_even_trades(pool)
+    assert list(out["get"]) == [("b1",), ("b2",)] and list(out["opp_delta"]) == [0.0, 0.3]
+    assert list(out.columns) == moves.TRADE_COLUMNS
+    assert list(moves.near_even_trades(pool, top=1)["get"]) == [("b1",)]
+
+
+def test_tables_filter_before_dedupe():
+    # 同一個（對象, 收到）有三種給法：我方 ΔE 最大的 a0 讓對方變差、金額差也大；a1 雙贏又接近等值；a2 也符合但我方 ΔE 較小
+    pool = pool_of([0.5, 0.3, 0.25, 0.2], [-0.1, 0.1, 0.3, 0.2], [20.0, 1.0, 0.0, 0.0])
+    pool["get"] = [("b0",), ("b0",), ("b0",), ("b3",)]
+    for table in (moves.win_win_trades(pool), moves.near_even_trades(pool)):
+        assert list(zip(table["give"], table["get"])) == [(("a1",), ("b0",)), (("a3",), ("b3",))]
