@@ -80,7 +80,7 @@
 - 欄位 `return_date` 取 ESPN 的 returnDate。
 - 欄位 `minutes` 為 NaN。
 
-再跟手動的 `active_adjustments` 合併：手動檔有的球員整列以手動為準（§3.1）；不認識的 `player_id`（不在 `dim_player`）就略過。
+再跟手動的 `active_adjustments` 合併：同一球員逐欄合併：`return_date` 手動有填用手動、否則用 ESPN，`minutes` 只來自手動檔（§3.1）；不認識的 `player_id`（不在 `dim_player`）就略過。
 
 合併結果取代現在三個呼叫點使用的 `active_adjustments(...)`，下游邏輯不變：
 

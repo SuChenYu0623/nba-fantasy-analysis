@@ -8,7 +8,7 @@ from analysis.categories import STAT_COLUMNS
 GAME_COLUMNS = ["player_id", "event_id", "season", "week_num", "game_date", "team_id", "position", "minutes", *STAT_COLUMNS]
 
 
-def _frame(conn, sql: str, params: tuple = ()) -> pd.DataFrame:
+def _frame(conn, sql: str, params: tuple | None = None) -> pd.DataFrame:
     with conn.cursor() as cur:
         cur.execute(sql, params)
         rows = cur.fetchall()

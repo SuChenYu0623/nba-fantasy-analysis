@@ -115,3 +115,18 @@ def test_news_dedup_and_athletes(fresh):
     }
     rows = set(fresh.execute("SELECT article_id, player_id FROM staging.stg_news_athletes").fetchall())
     assert rows == expected
+
+
+def test_injuries_malformed_return_date_becomes_null(fresh):
+    payload = fixture_json("injuries.json")
+    entries = payload["injuries"][0]["injuries"]
+    ids = []
+    for entry, bad in zip(entries[:2], ["TBD", ""]):
+        entry["details"]["returnDate"] = bad
+        ids.append(re.search(r"/id/(\d+)", entry["athlete"]["links"][0]["href"]).group(1))
+    insert_snapshot(fresh, "espn_injuries", "u", payload)
+    dbt_run_staging()
+    rows = fresh.execute(
+        "SELECT return_date FROM staging.stg_injuries WHERE player_id = ANY(%s)", (ids,)
+    ).fetchall()
+    assert len(rows) == 2 and all(r == (None,) for r in rows)

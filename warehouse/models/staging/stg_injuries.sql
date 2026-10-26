@@ -25,7 +25,9 @@ parsed as (
         injury->>'status' as status,
         injury->>'shortComment' as short_comment,
         injury->>'longComment' as long_comment,
-        (injury->'details'->>'returnDate')::date as return_date,
+        -- 格式不對（空字串、TBD）的值當 NULL，避免整個 dbt run 失敗
+        case when injury->'details'->>'returnDate' ~ '^\d{4}-\d{2}-\d{2}'
+             then left(injury->'details'->>'returnDate', 10)::date end as return_date,
         injury->'details'->'fantasyStatus'->>'abbreviation' as fantasy_status,
         (injury->>'date')::timestamptz as espn_updated_at
     from entries
