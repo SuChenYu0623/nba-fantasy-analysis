@@ -100,5 +100,5 @@ def truncate_projection(conn) -> None:
         "projection.inseason_projection, projection.inseason_value, "
         "projection.moves_run, projection.moves_waiver, projection.moves_trade, projection.moves_missing, "
         "projection.matchup_run, projection.matchup_team, projection.matchup_category, projection.matchup_lineup, "
-        "projection.matchup_stream, league.roster"
+        "projection.matchup_stream, projection.matchup_out, league.roster"
     )

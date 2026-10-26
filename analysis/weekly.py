@@ -327,6 +327,10 @@ class Matchup:
     variance_scale: float
     rosters_dirty: bool
     teams: list[TeamWeek]
+    week_spread: float                          # 以下四欄供換人試算重建 WeekInputs（spec §5.1）
+    method: str
+    projection_as_of: date | None               # 季中快照日；A 季前預測為 None
+    out_until: dict[str, date]
 
     def team(self, name: str) -> TeamWeek:
         return next(t for t in self.teams if t.team == name)
@@ -355,10 +359,16 @@ def write_matchup(conn, m: Matchup) -> int:
     with conn.transaction():
         run_id = conn.execute(
             "INSERT INTO projection.matchup_run (season, week, week_start, week_end, as_of, source, my_team, "
-            "variance_scale, rosters_dirty) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
-            (w.season, w.week, w.start, w.end, m.as_of, m.source, m.my_team, float(m.variance_scale), m.rosters_dirty),
+            "variance_scale, rosters_dirty, week_spread, method, projection_as_of) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (w.season, w.week, w.start, w.end, m.as_of, m.source, m.my_team, float(m.variance_scale), m.rosters_dirty,
+             float(m.week_spread), m.method, m.projection_as_of),
         ).fetchone()[0]
         with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO projection.matchup_out (run_id, player_id, return_date) VALUES (%s, %s, %s)",
+                [(run_id, pid, back) for pid, back in m.out_until.items()],
+            )
             cur.executemany(
                 "INSERT INTO projection.matchup_team (run_id, team, opponent, win_prob_week, expected_wins, games_played, "
                 "games_remaining) VALUES (%s, %s, %s, %s, %s, %s, %s)",
@@ -485,7 +495,7 @@ def run(conn, season: int, as_of: date, params_path: Path, rosters_path: Path, l
     league = load_league(rosters_path, league_path, known)
     matchups = load_matchups(schedule_path, weeks, set(league.rosters["team"]))
     try:
-        _, proj, values, source = load_projection(conn, season, method)
+        projection_as_of, proj, values, source = load_projection(conn, season, method)
     except NoProjectionError as exc:
         return RunResult(False, f"skipped: {exc}")
     manual = active_adjustments(load_inseason_adjustments(adjustments_path, known), season, as_of)
@@ -497,7 +507,7 @@ def run(conn, season: int, as_of: date, params_path: Path, rosters_path: Path, l
                        schedule[schedule["season"] == season], wh.load_games(conn), adjustments,
                        variance_scale * game_variance(window), week_spread, wh.load_played(conn, season, as_of))
     m = Matchup(week, as_of, source, league.my_team, variance_scale, rosters_dirty(rosters_path, league_path),
-                compute(inp))
+                compute(inp), week_spread, method, projection_as_of, inp.out_until)
     with conn.transaction():
         write_roster(conn, league)
         write_matchup(conn, m)

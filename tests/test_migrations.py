@@ -87,12 +87,15 @@ def test_matchup_tables(conn):
         ("matchup_lineup", "run_id", "bigint", "NO"), ("matchup_lineup", "team", "text", "NO"),
         ("matchup_lineup", "game_date", "date", "NO"), ("matchup_lineup", "player_id", "text", "NO"),
         ("matchup_lineup", "slot", "text", "NO"), ("matchup_lineup", "recommended", "boolean", "NO"),
+        ("matchup_out", "run_id", "bigint", "NO"), ("matchup_out", "player_id", "text", "NO"),
+        ("matchup_out", "return_date", "date", "NO"),
         ("matchup_run", "id", "bigint", "NO"), ("matchup_run", "season", "integer", "NO"),
         ("matchup_run", "week", "integer", "NO"), ("matchup_run", "week_start", "date", "NO"),
         ("matchup_run", "week_end", "date", "NO"), ("matchup_run", "run_at", "timestamp with time zone", "NO"),
         ("matchup_run", "as_of", "date", "NO"), ("matchup_run", "source", "text", "NO"),
         ("matchup_run", "my_team", "text", "NO"), ("matchup_run", "variance_scale", "double precision", "NO"),
-        ("matchup_run", "rosters_dirty", "boolean", "NO"),
+        ("matchup_run", "rosters_dirty", "boolean", "NO"), ("matchup_run", "week_spread", "double precision", "YES"),
+        ("matchup_run", "method", "text", "YES"), ("matchup_run", "projection_as_of", "date", "YES"),
         ("matchup_stream", "run_id", "bigint", "NO"), ("matchup_stream", "team", "text", "NO"),
         ("matchup_stream", "rank", "integer", "NO"), ("matchup_stream", "add_id", "text", "NO"),
         ("matchup_stream", "drop_id", "text", "NO"), ("matchup_stream", "add_games", "integer", "NO"),
@@ -125,6 +128,23 @@ def test_0008_adds_nullable_win_prob_week_and_downgrades(conn, settings, test_db
     # 0008 之前的執行沒有本週勝率：保留為 NULL
     assert conn.execute("SELECT opponent, expected_wins, win_prob_week FROM projection.matchup_team").fetchall() == [
         ("B", 5.8, None)]
+
+
+def test_0010_old_runs_have_null_swap_inputs(conn, settings, test_db):
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.set_main_option("sqlalchemy.url", settings.sqlalchemy_url(test_db))
+    truncate_projection(conn)
+    command.downgrade(cfg, "0009")
+    try:
+        conn.execute(
+            "INSERT INTO projection.matchup_run (season, week, week_start, week_end, as_of, source, my_team, "
+            "variance_scale, rosters_dirty) VALUES (2027, 1, '2026-10-19', '2026-10-25', '2026-10-18', 's', 'A', 2.5, "
+            "false)")
+    finally:
+        command.upgrade(cfg, "head")
+    # 0010 之前的執行沒有存試算輸入：保留為 NULL
+    assert conn.execute("SELECT week_spread, method, projection_as_of FROM projection.matchup_run").fetchall() == [
+        (None, None, None)]
 
 
 def test_moves_trade_opp_delta_column(conn):

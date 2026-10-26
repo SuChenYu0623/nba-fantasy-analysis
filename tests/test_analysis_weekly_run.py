@@ -96,6 +96,9 @@ def test_run_writes_all_teams(env):
     run_id, *row = conn.execute("SELECT id, season, week, week_start, week_end, as_of, source, my_team, variance_scale, "
                                 "rosters_dirty FROM projection.matchup_run").fetchone()
     assert row == [2027, 1, WEEK1[0], WEEK1[-1], AS_OF, SOURCE, "T00", 2.0, False]
+    assert conn.execute("SELECT week_spread, method, projection_as_of FROM projection.matchup_run").fetchone() == (
+        1.0, "g", None)
+    assert count(conn, "matchup_out") == 0
     teams = {r[0]: r[1:] for r in conn.execute("SELECT team, opponent, expected_wins, games_played, games_remaining "
                                                "FROM projection.matchup_team")}
     assert set(teams) == set(TEAMS) and teams["T01"][0] == "T00" and teams["T00"][1] is not None
@@ -123,6 +126,8 @@ def test_espn_out_all_week_free_agent_not_streamed(env, monkeypatch):
     run(env)
     adds = {r[0] for r in conn.execute("SELECT add_id FROM projection.matchup_stream WHERE team = 'T00'")}
     assert adds and "f2" not in adds
+    assert conn.execute("SELECT player_id, return_date FROM projection.matchup_out").fetchall() == [
+        ("f2", WEEK1[-1] + timedelta(days=1))]
 
 
 def test_unplayed_free_agent_not_streamed(env, monkeypatch):

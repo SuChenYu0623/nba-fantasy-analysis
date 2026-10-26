@@ -34,7 +34,8 @@ def sample(teams=("A", "B", "C")) -> weekly.Matchup:
                              weekly._no_streams()),
     }
     week = LeagueWeek(2027, 3, MON, date(2026, 11, 8), False)
-    return weekly.Matchup(week, MON, "B 季中快照 2026-11-01", "A", 3.0, True, [built[t] for t in teams])
+    return weekly.Matchup(week, MON, "B 季中快照 2026-11-01", "A", 3.0, True, [built[t] for t in teams],
+                           2.5, "g", date(2026, 11, 1), {"a1": date(2026, 11, 5)})
 
 
 def count(conn, table: str) -> int:
@@ -51,8 +52,11 @@ def test_write_matchup_inserts_one_run(conn):
     truncate_projection(conn)
     run_id = weekly.write_matchup(conn, sample())
     row = conn.execute("SELECT season, week, week_start, week_end, as_of, source, my_team, variance_scale, rosters_dirty, "
-                       "run_at FROM projection.matchup_run WHERE id = %s", (run_id,)).fetchone()
+                       "run_at, week_spread, method, projection_as_of FROM projection.matchup_run WHERE id = %s", (run_id,)).fetchone()
     assert row[:9] == (2027, 3, MON, date(2026, 11, 8), MON, "B 季中快照 2026-11-01", "A", 3.0, True) and row[9]
+    assert (row[10], row[11], row[12]) == (2.5, "g", date(2026, 11, 1))
+    assert conn.execute("SELECT player_id, return_date FROM projection.matchup_out WHERE run_id = %s",
+                        (run_id,)).fetchall() == [("a1", date(2026, 11, 5))]
     assert conn.execute("SELECT team, opponent, win_prob_week, expected_wins, games_played, games_remaining "
                         "FROM projection.matchup_team WHERE run_id = %s ORDER BY team", (run_id,)).fetchall() == [
         ("A", "B", 0.75, 6.6, 1, 1), ("B", "A", 0.25, 4.4, 0, 1), ("C", None, None, None, 0, 0)]

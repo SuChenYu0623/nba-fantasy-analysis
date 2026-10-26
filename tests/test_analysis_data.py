@@ -47,7 +47,8 @@ def test_projection_tables_exist(wh):
     ).fetchall()
     assert {r[0] for r in rows} == {"player_projection", "player_value", "player_prior", "inseason_projection", "inseason_value",
                                     "moves_run", "moves_waiver", "moves_trade", "moves_missing",
-                                    "matchup_run", "matchup_team", "matchup_category", "matchup_lineup", "matchup_stream"}
+                                    "matchup_run", "matchup_team", "matchup_category", "matchup_lineup", "matchup_stream",
+                                    "matchup_out"}
 
 
 def test_load_schedule_and_fantasy_weeks(wh):
