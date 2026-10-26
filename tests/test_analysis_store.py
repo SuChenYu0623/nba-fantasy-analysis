@@ -6,8 +6,8 @@ import pandas as pd
 from analysis.categories import CATEGORIES
 from analysis.projection import PRIOR_COLUMNS, PROJECTION_COLUMNS
 from analysis.store import (
-    INSEASON_COLUMNS, params_hash, read_prior, read_projection, read_values, write_prior, write_projection,
-    write_snapshot, write_values,
+    INSEASON_COLUMNS, VALUE_FIELDS, params_hash, read_prior, read_projection, read_snapshot, read_values, write_prior,
+    write_projection, write_snapshot, write_values,
 )
 from analysis.valuation import VALUE_COLUMNS
 from tests.support import truncate_projection
@@ -90,3 +90,15 @@ def test_snapshot_same_day_overwrites_other_days_kept(conn):
     ).fetchall()
     assert rows == [(date(2026, 11, 1), 30.0, 3), (date(2026, 11, 2), 32.0, 3)]
     assert conn.execute("SELECT count(*), count(per_game_rank) FROM projection.inseason_value").fetchone() == (2, 2)
+
+
+def test_read_snapshot_reads_given_day(conn):
+    truncate_projection(conn)
+    write_snapshot(conn, 2027, date(2026, 11, 1), *_snapshot_rows(30.0), "h")
+    write_snapshot(conn, 2027, date(2026, 11, 2), *_snapshot_rows(31.0), "h")
+    proj, values = read_snapshot(conn, 2027, date(2026, 11, 1))
+    assert list(proj.columns) == INSEASON_COLUMNS and proj["minutes"].tolist() == [30.0]
+    assert list(values.columns) == VALUE_FIELDS and values["player_id"].tolist() == ["1"]
+    proj, values = read_snapshot(conn, 2027, date(2026, 11, 3))
+    assert proj.empty and values.empty
+    assert list(proj.columns) == INSEASON_COLUMNS and list(values.columns) == VALUE_FIELDS

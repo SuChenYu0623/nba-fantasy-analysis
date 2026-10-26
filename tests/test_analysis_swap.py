@@ -1,0 +1,129 @@
+from datetime import date
+
+import pandas as pd
+import pytest
+
+from analysis import weekly
+from analysis.calendar import LeagueWeek
+from analysis.categories import CATEGORIES
+from analysis.league import load_league
+from analysis.lineup import by_value
+from analysis.store import write_snapshot
+from analysis.swap import SwapInvalid, SwapNotFound, swap_options, swapped_plan
+from tests.analysis_support import frame, game
+from tests.test_analysis_weekly_run import AS_OF, IDS, ROSTERED, WEEK1, env, proj_rows, run, values  # noqa: F401
+
+
+def stored_w(conn, team="T00") -> float:
+    return conn.execute("SELECT win_prob_week FROM projection.matchup_team WHERE team = %s", (team,)).fetchone()[0]
+
+
+def test_baseline_matches_stored_run(env):
+    conn, _ = env
+    run(env)
+    result = swap_options(conn, "p00")
+    assert (result.season, result.week, result.week_start, result.week_end, result.as_of) == (
+        2027, 1, WEEK1[0], WEEK1[-1], AS_OF)
+    assert (result.team, result.opponent, result.drop) == ("T00", "T01", "p00")
+    assert result.win_prob == pytest.approx(stored_w(conn))
+    assert [o.add for o in result.options] == ["f2", "f1"]
+
+
+def test_option_values(env):
+    conn, _ = env
+    run(env)
+    result = swap_options(conn, "p00")
+    f2 = result.options[0]
+    assert f2.add == "f2" and f2.add_games == 4 and f2.win_prob > result.win_prob
+    assert len(f2.win_probs) == len(result.win_probs) == len(CATEGORIES)
+    assert all(type(p) is float for p in (*f2.win_probs, *result.win_probs, f2.win_prob, f2.expected_wins))
+
+
+def test_swapped_plan_keeps_days_through_as_of(env, monkeypatch):
+    conn, p = env
+    monkeypatch.setattr(weekly.wh, "load_games", lambda c: frame(
+        [game("p00", WEEK1[0], 2027, pts=30), game("p00", WEEK1[1], 2027, pts=30), game("f2", WEEK1[0], 2027, pts=50)]))
+    league = load_league(p["rosters.csv"], p["league.json"], set(IDS) | {"ghost"})
+    week = LeagueWeek(2027, 1, WEEK1[0], WEEK1[-1], False)
+    inp = weekly.load_inputs(conn, 2027, week, AS_OF, league, {"T00": "T01", "T01": "T00"}, proj_rows(IDS),
+                             values(IDS), pd.DataFrame(columns=["return_date"]), 2.0, 1.0)
+    assert "f2" in inp.actual[WEEK1[0]]
+    base = {t: {d: by_value(weekly._candidates(inp, ids, d), inp.rank, inp.eligibility) for d in inp.days}
+            for t, ids in inp.teams.items()}
+    theirs = weekly._totals(inp, base["T01"])
+    plan = swapped_plan(inp, inp.teams["T00"], base["T00"], theirs, drop="p00", add="f2")
+    for d in WEEK1[:3]:
+        assert plan[d] == base["T00"][d] and "f2" not in plan[d]
+    for d in WEEK1[3:]:
+        assert "f2" in plan[d] and "p00" not in plan[d]
+
+
+def test_uses_stored_out_until(env, monkeypatch):
+    conn, _ = env
+    injury = pd.DataFrame([{"player_id": "f1", "fantasy_status": "OUT", "return_date": date(2026, 11, 30)}])
+    monkeypatch.setattr(weekly.wh, "load_injuries", lambda c, d: injury)
+    run(env)
+    monkeypatch.setattr(weekly.wh, "load_injuries",
+                        lambda c, d: pd.DataFrame(columns=["player_id", "fantasy_status", "return_date"]))
+    assert [o.add for o in swap_options(conn, "p00").options] == ["f2"]
+
+
+def test_unplayed_free_agent_excluded(env, monkeypatch):
+    conn, _ = env
+    monkeypatch.setattr(weekly.wh, "load_played", lambda c, season, before: set(ROSTERED) | {"f1"})
+    run(env)
+    assert [o.add for o in swap_options(conn, "p00").options] == ["f1"]
+
+
+def test_old_run_rejected(env):
+    conn, _ = env
+    run(env)
+    conn.execute("UPDATE projection.matchup_run SET week_spread = NULL")
+    with pytest.raises(SwapNotFound, match="has no swap inputs; run nba-analysis matchup --season 2027"):
+        swap_options(conn, "p00")
+
+
+def test_preseason_run_is_not_old(env):
+    conn, _ = env
+    run(env)
+    assert conn.execute("SELECT projection_as_of FROM projection.matchup_run").fetchone() == (None,)
+    assert swap_options(conn, "p00", team="T00", season=2027).options
+
+
+def test_reads_stored_snapshot_day(env):
+    """預測讀 projection_as_of 那天的快照：之後再新增一份快照，基準不變。"""
+    conn, _ = env
+    snap = proj_rows(IDS).assign(games_played=1)
+    write_snapshot(conn, 2027, date(2026, 10, 20), snap, values(IDS), "h")
+    run(env)
+    assert conn.execute("SELECT projection_as_of FROM projection.matchup_run").fetchone() == (date(2026, 10, 20),)
+    write_snapshot(conn, 2027, date(2026, 10, 21), snap.assign(pts=100.0), values(IDS), "h")
+    assert swap_options(conn, "p00").win_prob == pytest.approx(stored_w(conn))
+
+
+def test_snapshot_missing_rejected(env):
+    conn, _ = env
+    write_snapshot(conn, 2027, date(2026, 10, 20), proj_rows(IDS).assign(games_played=1), values(IDS), "h")
+    run(env)
+    conn.execute("DELETE FROM projection.inseason_projection")
+    with pytest.raises(SwapNotFound, match="run nba-analysis matchup --season 2027"):
+        swap_options(conn, "p00")
+
+
+def test_errors(env):
+    conn, _ = env
+    with pytest.raises(SwapNotFound):
+        swap_options(conn, "p00")
+    with pytest.raises(SwapNotFound, match="no matchup for season 2027; run nba-analysis matchup --season 2027"):
+        swap_options(conn, "p00", season=2027)
+    run(env)
+    with pytest.raises(SwapNotFound, match="team nope not found"):
+        swap_options(conn, "p00", team="nope")
+    with pytest.raises(SwapInvalid, match="p01 is not an active"):
+        swap_options(conn, "p01")
+    conn.execute("UPDATE league.roster SET slot = 'IL' WHERE player_id = 'p00'")
+    with pytest.raises(SwapInvalid, match=r"p00 is not an active \(non-IL\) player of team T00"):
+        swap_options(conn, "p00")
+    conn.execute("UPDATE projection.matchup_team SET opponent = NULL WHERE team = 'T00'")
+    with pytest.raises(SwapNotFound, match="team T00 has no opponent in week 1"):
+        swap_options(conn, "p00")

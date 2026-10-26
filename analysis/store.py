@@ -98,11 +98,8 @@ def read_values(conn, season: int, method: str) -> pd.DataFrame:
         return pd.DataFrame(cur.fetchall(), columns=VALUE_FIELDS)
 
 
-def read_latest_snapshot(conn, season: int) -> tuple[date | None, pd.DataFrame, pd.DataFrame]:
-    """該季最新一天的季中快照；沒有快照時回傳 (None, 空表, 空表)。"""
-    as_of = conn.execute("SELECT max(as_of) FROM projection.inseason_projection WHERE season = %s", (season,)).fetchone()[0]
-    if as_of is None:
-        return None, pd.DataFrame(columns=INSEASON_COLUMNS), pd.DataFrame(columns=VALUE_FIELDS)
+def read_snapshot(conn, season: int, as_of: date) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """指定日的季中快照 (預測, 估值)；那天沒有快照時為兩個空表。"""
     with conn.cursor() as cur:
         cur.execute(f"SELECT {', '.join(INSEASON_COLUMNS)} FROM projection.inseason_projection "
                     "WHERE season = %s AND as_of = %s ORDER BY player_id", (season, as_of))
@@ -110,4 +107,12 @@ def read_latest_snapshot(conn, season: int) -> tuple[date | None, pd.DataFrame, 
         cur.execute(f"SELECT {', '.join(VALUE_FIELDS)} FROM projection.inseason_value "
                     "WHERE season = %s AND as_of = %s ORDER BY rank", (season, as_of))
         values = pd.DataFrame(cur.fetchall(), columns=VALUE_FIELDS)
-    return as_of, proj, values
+    return proj, values
+
+
+def read_latest_snapshot(conn, season: int) -> tuple[date | None, pd.DataFrame, pd.DataFrame]:
+    """該季最新一天的季中快照；沒有快照時回傳 (None, 空表, 空表)。"""
+    as_of = conn.execute("SELECT max(as_of) FROM projection.inseason_projection WHERE season = %s", (season,)).fetchone()[0]
+    if as_of is None:
+        return None, pd.DataFrame(columns=INSEASON_COLUMNS), pd.DataFrame(columns=VALUE_FIELDS)
+    return as_of, *read_snapshot(conn, season, as_of)

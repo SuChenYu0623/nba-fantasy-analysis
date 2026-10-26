@@ -169,6 +169,20 @@ def build_inputs(week: LeagueWeek, as_of: date, league: League, opponents: dict[
     )
 
 
+def load_inputs(conn, season: int, week: LeagueWeek, as_of: date, league: League, opponents: dict[str, str],
+                proj: pd.DataFrame, values: pd.DataFrame, adjustments: pd.DataFrame, variance_scale: float,
+                week_spread: float) -> WeekInputs:
+    """從資料庫讀球員、賽程、逐場數據與本季上場名單，組成 WeekInputs；weekly.run 與換人試算（swap spec §5.2）共用。
+    τ² 為 variance_scale × 前 TRAIN_SEASONS 季的 game_variance。"""
+    players = wh.load_players(conn)
+    player_weeks = wh.load_player_weeks(conn)
+    window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
+    schedule = wh.load_schedule(conn)
+    return build_inputs(week, as_of, league, opponents, proj, values, players, schedule[schedule["season"] == season],
+                        wh.load_games(conn), adjustments, variance_scale * game_variance(window), week_spread,
+                        wh.load_played(conn, season, as_of))
+
+
 def _candidates(inp: WeekInputs, ids: list[str], day: date) -> list[str]:
     """當天可上場的人（spec §4.3）：已有實際數據者；as_of 起另加球隊有比賽、當天還沒有逐場紀錄（DNP 不算）
     且不在傷病缺陣期間者。"""
@@ -500,12 +514,8 @@ def run(conn, season: int, as_of: date, params_path: Path, rosters_path: Path, l
         return RunResult(False, f"skipped: {exc}")
     manual = active_adjustments(load_inseason_adjustments(adjustments_path, known), season, as_of)
     adjustments = merge_injuries(manual, wh.load_injuries(conn, as_of), known)
-    player_weeks = wh.load_player_weeks(conn)
-    window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
-    schedule = wh.load_schedule(conn)
-    inp = build_inputs(week, as_of, league, opponents(matchups, season, week.week), proj, values, players,
-                       schedule[schedule["season"] == season], wh.load_games(conn), adjustments,
-                       variance_scale * game_variance(window), week_spread, wh.load_played(conn, season, as_of))
+    inp = load_inputs(conn, season, week, as_of, league, opponents(matchups, season, week.week), proj, values,
+                      adjustments, variance_scale, week_spread)
     m = Matchup(week, as_of, source, league.my_team, variance_scale, rosters_dirty(rosters_path, league_path),
                 compute(inp), week_spread, method, projection_as_of, inp.out_until)
     with conn.transaction():

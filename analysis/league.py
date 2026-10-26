@@ -1,4 +1,4 @@
-"""聯盟名單（C spec §3.1）：人工維護的 league/rosters.csv 與 league/league.json。"""
+"""聯盟名單（C spec §3.1）：人工維護的 league/rosters.csv 與 league/league.json；matchup 執行時同步一份到 league.roster。"""
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,3 +76,14 @@ def write_roster(conn, league: League) -> None:
                 [(r.team, r.player_id, r.name, r.yahoo_positions, r.slot, r.team == league.my_team, i)
                  for i, r in enumerate(league.rosters.itertuples(index=False), start=1)],
             )
+
+
+def read_league(conn) -> League:
+    """從 league.roster 讀回名單（依 roster_order，即名單檔順序）；my_team 為 is_mine 的隊。換人試算用，不讀名單檔。"""
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT {', '.join(ROSTER_COLUMNS)}, is_mine FROM league.roster ORDER BY roster_order")
+        rows = cur.fetchall()
+    if not rows:
+        raise LeagueError("league.roster is empty; run nba-analysis matchup")
+    df = pd.DataFrame(rows, columns=[*ROSTER_COLUMNS, "is_mine"])
+    return League(str(df.loc[df["is_mine"], "team"].iloc[0]), df[ROSTER_COLUMNS])

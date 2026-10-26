@@ -1,8 +1,9 @@
 import json
 
+import pandas as pd
 import pytest
 
-from analysis.league import LeagueError, load_league, write_roster
+from analysis.league import ROSTER_COLUMNS, LeagueError, load_league, read_league, write_roster
 from tests.support import truncate_projection
 
 HEADER = "team,player_id,name,yahoo_positions,slot\n"
@@ -105,3 +106,15 @@ def test_write_roster_replaces_whole_table(conn, tmp_path):
                       ("T1", "10", "Player 10", "PG", "PG", True, 3), ("T1", "11", "Player 11", "C", "IL", True, 4)]
     assert {r[0] for r in db if r[5]} == {"T1"} and [r[6] for r in db] == list(range(1, 36))
     assert conn.execute("SELECT count(DISTINCT updated_at) FROM league.roster").fetchone() == (1,)
+
+
+def test_read_league_from_roster_table(conn, tmp_path):
+    truncate_projection(conn)
+    with pytest.raises(LeagueError, match="league.roster is empty"):
+        read_league(conn)
+    league = load_league(*write(tmp_path, rows(), my_team="T3"), KNOWN)
+    write_roster(conn, league)
+    back = read_league(conn)
+    assert back.my_team == "T3" and list(back.rosters.columns) == ROSTER_COLUMNS
+    pd.testing.assert_frame_equal(back.rosters, league.rosters)
+    assert back.active() == league.active()
