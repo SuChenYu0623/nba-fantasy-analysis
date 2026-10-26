@@ -5,13 +5,13 @@ IU 信徒,4432816,LaMelo Ball,PG,G
 IU 信徒,4576087,Peyton Watson,"SF,PF",SF
 IU 信徒,4871144,Alperen Şengün,"PF,C",PF
 IU 信徒,3136195,Karl-Anthony Towns,"PF,C",F
-IU 信徒,4433621,Jalen Duren,C,C
 IU 信徒,4222252,Isaiah Hartenstein,C,C
 IU 信徒,3059319,Andrew Wiggins,"SG,SF,PF",Util
 IU 信徒,3064440,Zach LaVine,"PG,SG,SF",Util
 IU 信徒,4431736,Toumani Camara,"SF,PF",BN
 IU 信徒,3978,DeMar DeRozan,"SF,PF",BN
 IU 信徒,4702177,Keon Ellis,"SG,SF",BN
+IU 信徒,4433621,Jalen Duren,C,IL
 IU 信徒,4701232,Mark Williams,C,IL
 行天宮Brad Stevens,4432166,Cade Cunningham,"PG,SG",PG
 行天宮Brad Stevens,4903027,Cedric Coward,"SG,SF",SG
@@ -68,9 +68,9 @@ Sam Presstits,3155526,Dillon Brooks,"SF,PF",BN
 Sam Presstits,4433627,Keyonte George,"PG,SG",BN
 Sam Presstits,4277847,Wendell Carter Jr.,C,BN
 Sam Presstits,4431679,Precious Achiuwa,"PF,C",BN
-Sam Presstits,4278594,Naji Marshall,"SG,SF,PF",BN
+Sam Presstits,3102531,Kristaps Porziņģis,C,BN
+Sam Presstits,4278594,Naji Marshall,"SG,SF,PF",IL
 Sam Presstits,5041939,Cooper Flagg,"SG,SF,PF",IL
-Sam Presstits,3102531,Kristaps Porziņģis,C,IL
 T-rex,4278073,Shai Gilgeous-Alexander,PG,PG
 T-rex,2991230,Fred VanVleet,PG,G
 T-rex,4593803,Jalen Williams,"SF,PF",SF
@@ -104,7 +104,6 @@ The Beautiful Game's Team,3136193,Devin Booker,"PG,SG",PG
 The Beautiful Game's Team,3202,Kevin Durant,"SG,SF,PF",SG
 The Beautiful Game's Team,4845367,Stephon Castle,"PG,SG",G
 The Beautiful Game's Team,4065648,Jayson Tatum,"SF,PF",SF
-The Beautiful Game's Team,4432573,Paolo Banchero,PF,PF
 The Beautiful Game's Team,4278104,Michael Porter Jr.,"SF,PF",F
 The Beautiful Game's Team,4395628,Zion Williamson,"PF,C",C
 The Beautiful Game's Team,5160992,Alex Sarr,C,C
@@ -113,8 +112,9 @@ The Beautiful Game's Team,3062679,Josh Hart,"SG,SF",Util
 The Beautiful Game's Team,3133628,Myles Turner,C,BN
 The Beautiful Game's Team,5175643,Egor Dëmin,"PG,SG",BN
 The Beautiful Game's Team,4278580,Sandro Mamukelashvili,"PF,C",BN
+The Beautiful Game's Team,4432810,Isaiah Stewart,"PF,C",C
+The Beautiful Game's Team,4432573,Paolo Banchero,PF,IL
 The Beautiful Game's Team,3913176,Brandon Ingram,"SG,SF,PF",IL
-The Beautiful Game's Team,4432810,Isaiah Stewart,"PF,C",IL
 反潮流外線隊,3945274,Luka Dončić,"PG,SG",PG
 反潮流外線隊,5041955,Darryn Peterson,SG,SG
 反潮流外線隊,4278585,Collin Gillespie,"PG,SG",G
