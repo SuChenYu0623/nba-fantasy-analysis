@@ -16,7 +16,7 @@ from analysis import data as wh
 from analysis.backtest_moves import outcomes
 from analysis.calendar import LeagueWeek, load_matchups, load_weeks, opponents, target_week
 from analysis.categories import CATEGORIES, NEGATIVE, PCT, STAT_COLUMNS
-from analysis.inseason_adjustments import active_adjustments, load_inseason_adjustments
+from analysis.inseason_adjustments import active_adjustments, load_inseason_adjustments, merge_injuries
 from analysis.league import League, load_league, write_roster
 from analysis.lineup import BENCH, SLOTS, by_value, eligible, trim
 from analysis.matchup import WEEK_DECIMALS, week_scale, week_win_prob, win_probs
@@ -483,7 +483,8 @@ def run(conn, season: int, as_of: date, params_path: Path, rosters_path: Path, l
         _, proj, values, source = load_projection(conn, season, method)
     except NoProjectionError as exc:
         return RunResult(False, f"skipped: {exc}")
-    adjustments = active_adjustments(load_inseason_adjustments(adjustments_path, known), season, as_of)
+    manual = active_adjustments(load_inseason_adjustments(adjustments_path, known), season, as_of)
+    adjustments = merge_injuries(manual, wh.load_injuries(conn, as_of), known)
     player_weeks = wh.load_player_weeks(conn)
     window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
     schedule = wh.load_schedule(conn)

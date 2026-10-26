@@ -1,4 +1,5 @@
-"""季中調整檔（B spec §5）。傷兵填復出日、角色改變填上場時間；每列都要有原因與來源。"""
+"""季中調整檔（B spec §5）。傷兵填復出日、角色改變填上場時間；每列都要有原因與來源。
+ESPN 傷況（mart.fct_player_injury）會自動併入，與手動檔逐欄合併，手動檔優先（見 merge_injuries）。"""
 from datetime import date, datetime
 from pathlib import Path
 

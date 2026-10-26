@@ -11,7 +11,7 @@ import pandas as pd
 
 from analysis import data as wh
 from analysis.categories import STAT_COLUMNS
-from analysis.inseason_adjustments import active_adjustments, load_inseason_adjustments
+from analysis.inseason_adjustments import active_adjustments, load_inseason_adjustments, merge_injuries
 from analysis.projection import PCT_STATS, RATE_STATS, TARGET_PREFIX, TRAIN_SEASONS, position_group, primary_positions
 from analysis.store import INSEASON_COLUMNS, params_hash, read_prior, write_snapshot
 from analysis.valuation import add_per_game, check_dollars, load_replacement_delta, value_players, weekly_variance
@@ -197,12 +197,14 @@ def run(conn, season: int, as_of: date, params_path: Path, adjustments_path: Pat
 
     games, players = wh.load_games(conn), wh.load_players(conn)
     roster = players[players["on_current_roster"].astype(bool)]
-    adjustments = active_adjustments(load_inseason_adjustments(adjustments_path, set(players["player_id"])), season, as_of)
+    known = set(players["player_id"])
+    manual = active_adjustments(load_inseason_adjustments(adjustments_path, known), season, as_of)
+    adjustments = merge_injuries(manual, wh.load_injuries(conn, as_of), known)
     history = games[pd.to_datetime(games["game_date"]) < pd.Timestamp(as_of)]
     proj = update_projection(prior, history[history["season"] == season], primary_positions(history), schedule,
                              players.set_index("player_id")["current_team_id"], as_of, params, adjustments,
                              current_teams=roster.set_index("player_id")["current_team_id"])
-    pool = set(roster["player_id"]) | set(adjustments.index)
+    pool = set(roster["player_id"]) | set(manual.index)  # ESPN 傷兵不擴大名單，只有手動檔的球員會加入
     proj = proj[proj["player_id"].isin(pool)].reset_index(drop=True)
 
     player_weeks = wh.load_player_weeks(conn)

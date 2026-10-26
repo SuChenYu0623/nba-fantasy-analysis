@@ -41,6 +41,7 @@ def env(conn, tmp_path, monkeypatch):
     monkeypatch.setattr(ins.wh, "load_games", lambda c: frame([]))
     monkeypatch.setattr(ins.wh, "load_players", lambda c: players)
     monkeypatch.setattr(ins.wh, "load_player_weeks", lambda c: pd.DataFrame(columns=["season"]))
+    monkeypatch.setattr(ins.wh, "load_injuries", lambda c, d: pd.DataFrame(columns=["player_id", "fantasy_status", "return_date"]))
     params = tmp_path / "params.json"
     params.write_text(json.dumps({"projection": {}, "valuation": {"method": "z", "replacement_delta": 0.0}, "inseason": BLOCK}))
     return conn, params, tmp_path / "inseason_adjustments.csv"
@@ -112,6 +113,31 @@ def test_adjusted_off_roster_player_joins_pool(env):
     assert result.players == N
     row = conn.execute("SELECT minutes, adjusted FROM projection.inseason_projection WHERE player_id = '159'").fetchone()
     assert row == (25.0, True)
+
+
+def _injury(pid: str, return_date: date) -> pd.DataFrame:
+    return pd.DataFrame([{"player_id": pid, "fantasy_status": "OUT", "return_date": return_date}])
+
+
+def test_espn_return_date_reduces_remaining_games(env, monkeypatch):
+    conn, params, adj = env
+    write_prior(conn, 2027, _prior(), "h")
+    as_of = OPEN + timedelta(days=3)
+    ins.run(conn, 2027, as_of, params, adj)
+    healthy = conn.execute("SELECT games FROM projection.inseason_projection WHERE player_id = '000'").fetchone()[0]
+    monkeypatch.setattr(ins.wh, "load_injuries", lambda c, d: _injury("000", as_of + timedelta(days=20)))
+    ins.run(conn, 2027, as_of, params, adj)
+    hurt = conn.execute("SELECT games FROM projection.inseason_projection WHERE player_id = '000'").fetchone()[0]
+    assert hurt < healthy
+
+
+def test_espn_injured_player_not_on_roster_is_not_added(env, monkeypatch):
+    conn, params, adj = env
+    write_prior(conn, 2027, _prior(), "h")
+    as_of = OPEN + timedelta(days=3)
+    monkeypatch.setattr(ins.wh, "load_injuries", lambda c, d: _injury("159", as_of + timedelta(days=20)))
+    assert ins.run(conn, 2027, as_of, params, adj).players == N - 1
+    assert conn.execute("SELECT count(*) FROM projection.inseason_projection WHERE player_id = '159'").fetchone() == (0,)
 
 
 def test_load_inseason_params(tmp_path):

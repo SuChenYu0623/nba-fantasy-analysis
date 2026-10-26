@@ -103,6 +103,8 @@ venv/bin/pytest
 
 季中調整寫在 `projections/inseason_adjustments.csv`：`from_date` 起生效；傷兵填 `return_date`（復出日前的賽程不計入剩餘場數），角色改變填 `minutes`。每列都要填 `reason` 與 `source`。同一球員以生效日最新的一列為準。
 
+季中快照（`nba-analysis inseason`）與每週對戰（`nba-analysis matchup`）也會自動套用 ESPN 傷況的復出日，不必手動填。手動檔與 ESPN 逐欄合併：`return_date` 手動檔有填就用手動的，否則用 ESPN 的；`minutes` 只來自手動檔。ESPN 傷兵不會擴大季中快照的球員範圍，只有名單球員與手動檔列出的球員會進快照。要把 ESPN 標為傷兵的球員改回健康，在手動檔加一列，`return_date` 填 `from_date` 當天（或更早、但不早於 `from_date`）即可，因為復出日 ≤ 當天就等於已復出。
+
 正式預測（`project`）只包含目前在任一球隊名單上、或列在該季調整檔裡的球員；回測則使用訓練窗口內的所有球員。
 
 ## 交叉驗證

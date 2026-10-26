@@ -62,6 +62,7 @@ def env(conn, tmp_path, monkeypatch):
                         lambda c: pd.DataFrame({"season": 2027, "game_date": days, "team_id": "1"}))
     monkeypatch.setattr(weekly.wh, "load_games", lambda c: frame(
         [game("p00", WEEK1[0], 2027, pts=30), game("p00", WEEK1[1], 2027, pts=30)]))
+    monkeypatch.setattr(weekly.wh, "load_injuries", lambda c, d: pd.DataFrame(columns=["player_id", "fantasy_status", "return_date"]))
     monkeypatch.setattr(weekly.wh, "load_player_weeks", lambda c: pd.DataFrame({"season": []}))
     monkeypatch.setattr(weekly, "game_variance", lambda window: np.ones(len(CATEGORIES)))
     monkeypatch.setattr(weekly, "rosters_dirty", lambda rosters_path, league_path: False)
@@ -112,6 +113,15 @@ def test_run_writes_all_teams(env):
                           "ORDER BY rank").fetchall()
     assert stream[0] == (1, "f2", "p00", 4)
     assert conn.execute("SELECT count(*) FROM league.roster").fetchone() == (13,)
+
+
+def test_espn_out_all_week_free_agent_not_streamed(env, monkeypatch):
+    conn, _ = env
+    injury = pd.DataFrame([{"player_id": "f2", "fantasy_status": "OUT", "return_date": WEEK1[-1] + timedelta(days=1)}])
+    monkeypatch.setattr(weekly.wh, "load_injuries", lambda c, d: injury)
+    run(env)
+    adds = {r[0] for r in conn.execute("SELECT add_id FROM projection.matchup_stream WHERE team = 'T00'")}
+    assert adds and "f2" not in adds
 
 
 def test_preseason_preview_uses_week_one_and_recommends_every_day(env):
