@@ -8,9 +8,9 @@ from analysis.categories import STAT_COLUMNS
 GAME_COLUMNS = ["player_id", "event_id", "season", "week_num", "game_date", "team_id", "position", "minutes", *STAT_COLUMNS]
 
 
-def _frame(conn, sql: str) -> pd.DataFrame:
+def _frame(conn, sql: str, params: tuple = ()) -> pd.DataFrame:
     with conn.cursor() as cur:
-        cur.execute(sql)
+        cur.execute(sql, params)
         rows = cur.fetchall()
         columns = [d.name for d in cur.description]
     return pd.DataFrame(rows, columns=columns)
@@ -66,3 +66,17 @@ def load_schedule(conn) -> pd.DataFrame:
 def load_fantasy_weeks(conn) -> pd.DataFrame:
     """各季 fantasy 週的起迄日。"""
     return _frame(conn, "SELECT season, week_num, start_date, end_date FROM mart.dim_fantasy_week ORDER BY season, week_num")
+
+
+def load_injuries(conn, as_of: date) -> pd.DataFrame:
+    """ESPN 傷況：取 snapshot_date <= as_of 的最新一天快照；沒有快照則回傳空表。"""
+    return _frame(
+        conn,
+        """
+        SELECT player_id, fantasy_status, return_date
+        FROM mart.fct_player_injury
+        WHERE snapshot_date = (SELECT max(snapshot_date) FROM mart.fct_player_injury WHERE snapshot_date <= %s)
+        ORDER BY player_id
+        """,
+        (as_of,),
+    )

@@ -78,3 +78,19 @@ def active_adjustments(adj: pd.DataFrame, season: int, as_of: date) -> pd.DataFr
     a = adj[(adj["season"] == season) & adj["from_date"].map(lambda d: d <= as_of)]
     a = a.sort_values(["player_id", "from_date"]).drop_duplicates("player_id", keep="last")
     return a.set_index("player_id")[["return_date", "minutes"]]
+
+
+def merge_injuries(manual: pd.DataFrame, injuries: pd.DataFrame, known: set[str]) -> pd.DataFrame:
+    """手動調整與 ESPN 傷況逐欄合併：return_date 手動有填就用手動的，否則用 ESPN；minutes 只來自手動檔。"""
+    espn = injuries[injuries["player_id"].isin(known)].drop_duplicates("player_id").set_index("player_id")["return_date"]
+    ids = manual.index.union(espn.index)
+    return_dates = []
+    for pid in ids:
+        value = manual.at[pid, "return_date"] if pid in manual.index else None
+        if value is None or pd.isna(value):
+            value = espn.get(pid)
+        return_dates.append(None if value is None or pd.isna(value) else value)
+    out = pd.DataFrame({"return_date": pd.Series(return_dates, index=ids, dtype=object),
+                        "minutes": manual["minutes"].reindex(ids).astype(float)})
+    out.index.name = "player_id"
+    return out

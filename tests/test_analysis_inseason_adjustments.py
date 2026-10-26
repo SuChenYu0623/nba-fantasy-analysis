@@ -3,7 +3,12 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from analysis.inseason_adjustments import InseasonAdjustmentError, active_adjustments, load_inseason_adjustments
+from analysis.inseason_adjustments import (
+    InseasonAdjustmentError,
+    active_adjustments,
+    load_inseason_adjustments,
+    merge_injuries,
+)
 
 HEADER = "season,player_id,from_date,return_date,minutes,reason,source\n"
 
@@ -77,3 +82,45 @@ def test_reports_bad_return_date_and_bad_minutes(tmp_path):
     assert "line 2: return_date is not YYYY-MM-DD" in message
     assert "line 3: minutes is not a number" in message
     assert "line 4: minutes must be within 0-48" in message
+
+
+def _manual(rows: dict) -> pd.DataFrame:
+    df = pd.DataFrame.from_dict(rows, orient="index", columns=["return_date", "minutes"])
+    df.index.name = "player_id"
+    df["return_date"] = df["return_date"].astype(object)
+    return df
+
+
+def _espn(*rows) -> pd.DataFrame:
+    return pd.DataFrame(rows, columns=["player_id", "fantasy_status", "return_date"])
+
+
+def test_merge_espn_only_player_gets_return_date():
+    out = merge_injuries(_manual({}), _espn(("p1", "OUT", date(2026, 11, 9))), {"p1"})
+    assert out.loc["p1", "return_date"] == date(2026, 11, 9)
+    assert pd.isna(out.loc["p1", "minutes"])
+    assert list(out.columns) == ["return_date", "minutes"] and out.index.name == "player_id"
+
+
+def test_merge_manual_return_date_wins():
+    manual = _manual({"p1": (date(2026, 11, 2), float("nan"))})
+    out = merge_injuries(manual, _espn(("p1", "OUT", date(2026, 11, 9))), {"p1"})
+    assert out.loc["p1", "return_date"] == date(2026, 11, 2)
+
+
+def test_merge_manual_minutes_keeps_espn_return():
+    manual = _manual({"p1": (None, 20.0)})
+    out = merge_injuries(manual, _espn(("p1", "OUT", date(2026, 11, 9))), {"p1"})
+    assert out.loc["p1", "return_date"] == date(2026, 11, 9)
+    assert out.loc["p1", "minutes"] == 20.0
+
+
+def test_merge_drops_unknown_players():
+    out = merge_injuries(_manual({}), _espn(("ghost", "OUT", date(2026, 11, 9))), {"p1"})
+    assert "ghost" not in out.index
+
+
+def test_merge_null_espn_return_date():
+    out = merge_injuries(_manual({}), _espn(("p1", "GTD", None)), {"p1"})
+    assert out.loc["p1", "return_date"] is None
+    assert out["return_date"].dtype == object
