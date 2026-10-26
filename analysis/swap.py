@@ -8,14 +8,14 @@ from datetime import date
 import pandas as pd
 
 from analysis.calendar import LeagueWeek
-from analysis.league import read_league
+from analysis.league import LeagueError, read_league
 from analysis.lineup import by_value
 from analysis.store import read_projection, read_snapshot, read_values
 from analysis.weekly import Totals, WeekInputs, _candidates, _totals, category_probs, load_inputs, objective, recommend
 
 
 class SwapNotFound(LookupError):
-    """找不到試算的基準：沒有 matchup 執行、舊執行、預測快照、隊伍或對手。"""
+    """找不到試算的基準：沒有 matchup 執行、舊執行、預測快照、league.roster 名單、隊伍或對手。"""
 
 
 class SwapInvalid(ValueError):
@@ -96,8 +96,12 @@ def swap_options(conn, drop: str, team: str | None = None, season: int | None = 
                                f"run nba-analysis matchup --season {season}")
     else:
         proj, values = read_projection(conn, season), read_values(conn, season, method)
+    try:
+        league = read_league(conn)
+    except LeagueError as exc:
+        raise SwapNotFound(str(exc)) from exc
     week = LeagueWeek(season, week_num, week_start, week_end, False)  # playoff 不影響計算
-    inp = load_inputs(conn, season, week, as_of, read_league(conn), opponents, proj, values, adjustments,
+    inp = load_inputs(conn, season, week, as_of, league, opponents, proj, values, adjustments,
                       variance_scale, week_spread)
 
     team = team or my_team

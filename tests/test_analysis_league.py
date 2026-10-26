@@ -118,3 +118,11 @@ def test_read_league_from_roster_table(conn, tmp_path):
     assert back.my_team == "T3" and list(back.rosters.columns) == ROSTER_COLUMNS
     pd.testing.assert_frame_equal(back.rosters, league.rosters)
     assert back.active() == league.active()
+
+
+def test_read_league_without_my_team_raises(conn, tmp_path):
+    truncate_projection(conn)
+    write_roster(conn, load_league(*write(tmp_path, rows()), KNOWN))
+    conn.execute("UPDATE league.roster SET is_mine = false")
+    with pytest.raises(LeagueError, match="league.roster has no team marked is_mine"):
+        read_league(conn)

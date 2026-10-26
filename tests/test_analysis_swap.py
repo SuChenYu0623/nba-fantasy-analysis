@@ -6,7 +6,7 @@ import pytest
 from analysis import weekly
 from analysis.calendar import LeagueWeek
 from analysis.categories import CATEGORIES
-from analysis.league import load_league
+from analysis.league import LeagueError, load_league
 from analysis.lineup import by_value
 from analysis.store import write_snapshot
 from analysis.swap import SwapInvalid, SwapNotFound, swap_options, swapped_plan
@@ -127,3 +127,15 @@ def test_errors(env):
     conn.execute("UPDATE projection.matchup_team SET opponent = NULL WHERE team = 'T00'")
     with pytest.raises(SwapNotFound, match="team T00 has no opponent in week 1"):
         swap_options(conn, "p00")
+
+
+def test_missing_roster_is_not_found(env):
+    conn, _ = env
+    run(env)
+    conn.execute("UPDATE league.roster SET is_mine = false")
+    with pytest.raises(SwapNotFound, match="league.roster has no team marked is_mine"):
+        swap_options(conn, "p00")
+    conn.execute("TRUNCATE league.roster")
+    with pytest.raises(SwapNotFound, match="league.roster is empty") as info:
+        swap_options(conn, "p00")
+    assert isinstance(info.value.__cause__, LeagueError)

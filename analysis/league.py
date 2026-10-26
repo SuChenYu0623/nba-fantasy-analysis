@@ -86,4 +86,7 @@ def read_league(conn) -> League:
     if not rows:
         raise LeagueError("league.roster is empty; run nba-analysis matchup")
     df = pd.DataFrame(rows, columns=[*ROSTER_COLUMNS, "is_mine"])
-    return League(str(df.loc[df["is_mine"], "team"].iloc[0]), df[ROSTER_COLUMNS])
+    mine = df.loc[df["is_mine"].astype(bool), "team"]
+    if mine.empty:
+        raise LeagueError("league.roster has no team marked is_mine; run nba-analysis matchup")
+    return League(str(mine.iloc[0]), df[ROSTER_COLUMNS])
