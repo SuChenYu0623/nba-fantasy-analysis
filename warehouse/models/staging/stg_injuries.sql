@@ -25,6 +25,8 @@ parsed as (
         injury->>'status' as status,
         injury->>'shortComment' as short_comment,
         injury->>'longComment' as long_comment,
+        (injury->'details'->>'returnDate')::date as return_date,
+        injury->'details'->'fantasyStatus'->>'abbreviation' as fantasy_status,
         (injury->>'date')::timestamptz as espn_updated_at
     from entries
 )

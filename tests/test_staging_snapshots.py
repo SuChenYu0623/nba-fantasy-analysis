@@ -76,6 +76,28 @@ def test_injuries_one_snapshot_per_day(fresh):
     assert ("Evening-Status",) in statuses
 
 
+def test_injuries_return_date_and_fantasy_status(fresh):
+    payload = fixture_json("injuries.json")
+    entry = payload["injuries"][0]["injuries"][0]
+    player_id = re.search(r"/id/(\d+)", entry["athlete"]["links"][0]["href"]).group(1)
+    load_fixtures(fresh, injuries=["injuries.json"])
+    dbt_run_staging()
+    row = fresh.execute(
+        "SELECT return_date, fantasy_status FROM staging.stg_injuries WHERE player_id = %s", (player_id,)
+    ).fetchone()
+    assert row == (date(2027, 7, 1), "OFS")
+
+    # 沒有 details 的 entry：兩欄皆為 NULL，不影響 build
+    truncate_raw(fresh)
+    del entry["details"]
+    insert_snapshot(fresh, "espn_injuries", "u", payload)
+    dbt_run_staging()
+    row = fresh.execute(
+        "SELECT return_date, fantasy_status FROM staging.stg_injuries WHERE player_id = %s", (player_id,)
+    ).fetchone()
+    assert row == (None, None)
+
+
 def test_news_dedup_and_athletes(fresh):
     news = fixture_json("news.json")
     insert_snapshot(fresh, "espn_news", "u", news)

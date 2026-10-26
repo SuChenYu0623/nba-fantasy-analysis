@@ -34,6 +34,24 @@ models:
           arguments:
             column_name: "season || '-' || week_num || '-' || team_id"
 
+  - name: fct_player_injury
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "snapshot_date || '-' || player_id"
+    columns:
+      - name: snapshot_date
+        data_tests: [not_null]
+      - name: player_id
+        data_tests: [not_null]
+      - name: fantasy_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [OUT, GTD, OFS]
+              config:
+                severity: warn
+
   - name: dim_player
     columns:
       - name: player_id
