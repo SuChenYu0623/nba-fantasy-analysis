@@ -97,7 +97,7 @@
 新模組 `analysis/swap.py`，對外只開放：
 
 ```python
-def swap_options(conn, team: str, drop: str, season: int | None = None) -> SwapResult
+def swap_options(conn, drop: str, team: str | None = None, season: int | None = None) -> SwapResult
 ```
 
 - 讀該季（省略時為最新季）最新一次 `matchup_run`，用 §5.1 存下的值和資料庫中的預測、賽程、逐場數據、`league.roster` 重建 `WeekInputs`。
@@ -128,7 +128,8 @@ def swap_options(conn, team: str, drop: str, season: int | None = None) -> SwapR
   - `team` 省略時為我的隊，與 `/api/matchup` 相同。
   - 呼叫 `analysis.swap.swap_options`，把球員 ID 展開成 `PlayerRef`（含 `injury`）。
   - 回應包含 run 資訊、`baseline`（`win_prob`、`expected_wins`、`categories[{category, win_prob}]`），以及 `options[{add, add_games, win_prob, delta, expected_wins, categories[{category, win_prob, delta}]}]`。`delta` 是相對於基準的變化。
-  - §5.2 的錯誤對應到 404 或 422，訊息寫明該怎麼處理，例如「請重跑 nba-analysis matchup --season 2027」。
+  - §5.2 的錯誤：找不到（執行、舊執行、隊伍、對手）回 404；`drop` 不合法回 400。422 留給 FastAPI 的參數驗證。訊息寫明該怎麼處理，例如「請重跑 nba-analysis matchup --season 2027」。*（寫 plan 時修訂，原本寫 404 或 422）*
+- `/api/matchup` 的 `lineup.players[]` 新增 `on_il: bool`，供網頁的「丟掉」選單排除 IL。*（寫 plan 時補充）*
 - 修訂 API spec §1：把「不做任何計算或寫入」改成「不寫入；不自己實作計算邏輯，即時計算一律呼叫 analysis 的公開函式」。
 
 ## 7. 網頁
