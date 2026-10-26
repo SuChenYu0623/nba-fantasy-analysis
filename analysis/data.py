@@ -80,3 +80,16 @@ def load_injuries(conn, as_of: date) -> pd.DataFrame:
         """,
         (as_of,),
     )
+
+
+def load_played(conn, season: int, before: date) -> set[str]:
+    """本季有上場的球員：該季 before 以前（不含當天）至少一場上場時間 > 0。"""
+    return set(_frame(
+        conn,
+        """
+        SELECT DISTINCT player_id
+        FROM mart.fct_player_game
+        WHERE season = %s AND game_date_et < %s AND minutes > 0
+        """,
+        (season, before),
+    )["player_id"])

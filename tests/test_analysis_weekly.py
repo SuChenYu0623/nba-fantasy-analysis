@@ -252,6 +252,27 @@ def test_build_inputs_from_frames():
     assert inp.week_tau2 == pytest.approx(np.full(C, 2.0 * (1 + (5 / 7) ** 2)))
 
 
+def test_build_inputs_drops_unplayed_free_agents():
+    week = LeagueWeek(2027, 3, DAYS[0], DAYS[-1], False)
+    league = League("A", pd.DataFrame([{"team": t, "player_id": p, "name": p, "yahoo_positions": "PG", "slot": "PG"}
+                                       for t, p in (("A", "a"), ("B", "b"))]))
+    ids = ["a", "b", "f1", "f2"]
+    proj = pd.DataFrame([dict.fromkeys(PROJECTION_COLUMNS, 1.0) | {"player_id": p, "position": "G", "adjusted": False}
+                         for p in ids])
+    values = pd.DataFrame({"player_id": ids, "per_game_rank": [1, 2, 3, 4]})
+    players = pd.DataFrame({"player_id": ids, "display_name": ids, "current_team_id": "1", "position": "G",
+                            "on_current_roster": True})
+    schedule = pd.DataFrame({"season": 2027, "game_date": [DAYS[2]], "team_id": ["1"]})
+    adjustments = pd.DataFrame({"return_date": [], "minutes": []})
+
+    def free_agents(played):
+        return weekly.build_inputs(week, DAYS[1], league, {"A": "B", "B": "A"}, proj, values, players, schedule,
+                                   frame([]), adjustments, np.ones(C), 1.0, played=played).free_agents
+
+    assert free_agents({"a", "f1"}) == ["f1"]
+    assert free_agents(set()) == free_agents(None) == ["f1", "f2"]
+
+
 def test_remaining_fraction_counts_days_not_yet_played():
     assert weekly.remaining_fraction(DAYS, BEFORE, False) == 1.0          # 週初（as_of 在本週之前）
     assert weekly.remaining_fraction(DAYS, DAYS[2], False) == 5 / 7       # as_of 當天還沒有逐場紀錄：算未發生

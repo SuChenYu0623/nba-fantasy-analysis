@@ -57,6 +57,7 @@ def env(conn, tmp_path, monkeypatch):
     monkeypatch.setattr(moves.wh, "load_fantasy_weeks", lambda c: weeks)
     monkeypatch.setattr(moves.wh, "load_week_counts", lambda c: {2027: 20})
     monkeypatch.setattr(moves.wh, "load_player_weeks", lambda c: pd.DataFrame({"season": []}))
+    monkeypatch.setattr(moves.wh, "load_played", lambda c, season, before: set())
     monkeypatch.setattr(moves, "weekly_variance", lambda window: TAU2)
     monkeypatch.setattr(moves, "rosters_dirty", lambda rosters_path, league_path: False)
     rows = [{"team": t, "player_id": p, "name": p, "yahoo_positions": "PG", "slot": "PG"} for t, p in zip(TEAMS, ROSTERED)]

@@ -270,6 +270,26 @@ def test_opponent_with_empty_roster_is_skipped():
     assert not out.empty and set(out["team"]) == {"C"}
 
 
+def test_unplayed_opponent_not_in_get_but_droppable():
+    # u 本季沒上場：不能收到，但對方 2 換 1 時可以丟掉 u
+    s = replace(state({"m1": flat(-1), "m2": flat(-1), "a": flat(4), "u": flat(-3), "c1": flat(1)},
+                      {"A": ["m1", "m2"], "B": ["a", "u"], "C": ["c1"]}, []),
+                played=frozenset({"m1", "m2", "a", "c1"}))
+    pool = moves._trade_pool(s)
+    assert not pool.empty and not pool["get"].map(lambda g: "u" in g).any()
+    two = pool[(pool["give"].map(len) == 2) & (pool["get"] == ("a",))]
+    assert len(two) == 1
+    after = {"A": ["a"], "B": ["m1", "m2"], "C": ["c1"]}  # 對方收 2 人、丟掉 u
+    assert two.iloc[0]["delta"] == pytest.approx(e_of(s, after, "A") - e_of(s, s.teams, "A"))
+    assert two.iloc[0]["opp_delta"] == pytest.approx(e_of(s, after, "B") - e_of(s, s.teams, "B"))
+
+
+def test_my_unplayed_player_can_be_given():
+    s = replace(state({"u": flat(-2), "b1": flat(2), "c1": flat(0)}, {"A": ["u"], "B": ["b1"], "C": ["c1"]}, []),
+                played=frozenset({"b1", "c1"}))
+    assert row(s, ("u",), ("b1",))["delta"] > 0
+
+
 def test_pool_is_not_deduplicated_and_has_opp_delta_of_both_signs():
     rng = np.random.default_rng(2)
     teams = {t: [f"{t}{i}" for i in range(5)] for t in "ABCD"}

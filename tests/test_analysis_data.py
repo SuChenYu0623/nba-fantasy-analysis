@@ -59,3 +59,16 @@ def test_load_schedule_and_fantasy_weeks(wh):
     assert list(weeks.columns) == ["season", "week_num", "start_date", "end_date"]
     week = weeks[(weeks["season"] == 2026) & (weeks["start_date"] == date(2026, 3, 9))]
     assert week["end_date"].tolist() == [date(2026, 3, 15)]
+
+
+def test_load_played_counts_only_minutes_before_date(wh):
+    with wh.transaction():
+        wh.execute(
+            "INSERT INTO mart.fct_player_game (event_id, player_id, season, game_date_et, minutes) VALUES "
+            "('x1', 'early', 2027, '2026-11-01', 25), ('x1', 'dnp', 2027, '2026-11-01', 0), "
+            "('x2', 'today', 2027, '2026-11-05', 30)"
+        )
+        # dnp 只有上場 0 分鐘、today 的比賽在 before 當天、fixture 原有的球員是 2026 季
+        assert data.load_played(wh, 2027, date(2026, 11, 5)) == {"early"}
+        assert data.load_played(wh, 2027, date(2026, 11, 6)) == {"early", "today"}
+        raise psycopg.Rollback()

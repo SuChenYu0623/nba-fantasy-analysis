@@ -33,28 +33,35 @@ class LeagueState:
     source: str
     missing: list[tuple[str, str]]
     as_of: date | None = None
+    played: frozenset[str] | None = None  # 本季有上場的球員；None 或空集合（季初）表示不過濾
 
 
 def build_state(proj: pd.DataFrame, dollars: pd.Series, weeks: int, league: League, on_roster: set[str],
-                tau2: dict[str, float], variance_scale: float, source: str, as_of: date | None = None) -> LeagueState:
-    """每類週量 x 以聯盟所有非 IL 球員為命中率基準（spec §4）；自由球員見 spec §3.2。"""
+                tau2: dict[str, float], variance_scale: float, source: str, as_of: date | None = None,
+                played: set[str] | None = None) -> LeagueState:
+    """每類週量 x 以聯盟所有非 IL 球員為命中率基準（spec §4）；自由球員見 spec §3.2，
+    played 非空時另排除本季沒上場的人（injury automation spec §5.2）。"""
     weekly = weekly_expectation(proj, weeks)
     teams = league.active()
     pool = [p for ids in teams.values() for p in ids if p in weekly.index]
     x = contributions(weekly, pool)[list(CATEGORIES)]
     rostered = set(league.rosters["player_id"])
+    free_agents = (set(proj["player_id"]) & on_roster) - rostered
+    if played:
+        free_agents &= played
     no_projection = league.rosters[~league.rosters["player_id"].isin(weekly.index)].sort_values("player_id")
     return LeagueState(
         x=x,
         dollars=dollars.reindex(x.index).fillna(0.0),
         teams=teams,
         me=league.my_team,
-        free_agents=sorted((set(proj["player_id"]) & on_roster) - rostered),
+        free_agents=sorted(free_agents),
         tau2=np.array([tau2[c] for c in CATEGORIES], dtype=float) * variance_scale,
         variance_scale=variance_scale,
         source=source,
         missing=list(zip(no_projection["player_id"], no_projection["team"])),
         as_of=as_of,
+        played=None if played is None else frozenset(played),
     )
 
 
@@ -75,17 +82,19 @@ def load_projection(conn, season: int, method: str) -> tuple[date | None, pd.Dat
 
 def load_state(conn, season: int, league: League, method: str, variance_scale: float,
                players: pd.DataFrame) -> LeagueState:
-    """預測來源見 load_projection；τ² 乘以 variance_scale（spec §4）。"""
+    """預測來源見 load_projection；τ² 乘以 variance_scale（spec §4）。季中快照時以快照日前已上場的球員過濾推薦，
+    A 季前預測不過濾。"""
     as_of, proj, values, source = load_projection(conn, season, method)
     if as_of is not None:
         weeks = remaining_weeks(wh.load_fantasy_weeks(conn), season, as_of)
+        played = wh.load_played(conn, season, as_of)
     else:
-        weeks = wh.load_week_counts(conn)[season]
+        weeks, played = wh.load_week_counts(conn)[season], None
     on_roster = set(players.loc[players["on_current_roster"].astype(bool), "player_id"])
     player_weeks = wh.load_player_weeks(conn)
     window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
     return build_state(proj, values.set_index("player_id")["dollars"].astype(float), weeks, league, on_roster,
-                       weekly_variance(window), variance_scale, source, as_of)
+                       weekly_variance(window), variance_scale, source, as_of, played)
 
 
 WAIVER_TOP = 20
@@ -201,7 +210,8 @@ def _best(c: np.ndarray, choices: int, score) -> np.ndarray:
 
 def _trade_pool(state: LeagueState) -> pd.DataFrame:
     """對每個對手 T 列舉 1 換 1、2 換 1、1 換 2（C spec §5.2），雙方都做名單平衡（win-win spec §3.1）：
-    2 換 1 我方補我方的最佳自由球員、T 丟掉讓 T 的 E 最大的一人；1 換 2 我方丟掉讓我方 E 最大的一人、T 補 T 的最佳自由球員。
+    收到的人只限 state.played 中的 T 隊球員（為空時不限，injury automation spec §5.2）；我方給出、我方丟人、T 丟人不受此限。
+    2 換 1 我方補我方的最佳自由球員、T 丟掉讓 T 的 E 最大的一人（可丟本季沒上場的人）；1 換 2 我方丟掉讓我方 E 最大的一人、T 補 T 的最佳自由球員。
     每筆算我方 ΔE（T 換成平衡後的陣容）、對方 ΔE（T 對 11 隊的 E，我隊換成交易後的陣容）與金額差（收到 − 給出）。
     只留我方 ΔE > 0，依我方 ΔE 由大到小（穩定排序）；不去重、不截斷：兩張表各自先篩選再去重（win-win spec §3.1）。"""
     names, opp_mu, opp_n = _opponents(state)
@@ -226,7 +236,8 @@ def _trade_pool(state: LeagueState) -> pd.DataFrame:
     frames = []
     for t, team in enumerate(names):
         theirs = state.teams[team]
-        if not mine or not theirs:
+        sel = np.array([i for i, p in enumerate(theirs) if not state.played or p in state.played], dtype=int)
+        if not mine or not len(sel):
             continue
         view_names, view_mu, view_n = _opponents(replace(state, me=team))
         me_at = view_names.index(state.me)
@@ -244,13 +255,15 @@ def _trade_pool(state: LeagueState) -> pd.DataFrame:
             return _evaluate(state, t_mu, t_n, view_mu, view_n, me_at, me_mu, me_n)[0]
 
         h = np.array([pos[p] for p in theirs], dtype=int)
+        g = h[sel]
         a, b = len(m), len(h)
-        pm, ph = _pairs(a), _pairs(b)
-        one = _block(none, (a, b), give1=m[:, None], get1=h[None, :])
-        two = _block(none, (len(pm), b, b - 1), give1=m[pm[:, 0], None, None], give2=m[pm[:, 1], None, None],
-                     get1=h[None, :, None], fill=pos[fill] if fill else none, opp_drop=h[_others(b)][None, :, :])
-        three = _block(none, (a, len(ph), a - 1), give1=m[:, None, None], get1=h[ph[:, 0]][None, :, None],
-                       get2=h[ph[:, 1]][None, :, None], drop=m[_others(a)][:, None, :],
+        pm, pg = _pairs(a), _pairs(len(g))
+        one = _block(none, (a, len(g)), give1=m[:, None], get1=g[None, :])
+        two = _block(none, (len(pm), len(g), b - 1), give1=m[pm[:, 0], None, None], give2=m[pm[:, 1], None, None],
+                     get1=g[None, :, None], fill=pos[fill] if fill else none,
+                     opp_drop=h[_others(b)][sel][None, :, :])
+        three = _block(none, (a, len(pg), a - 1), give1=m[:, None, None], get1=g[pg[:, 0]][None, :, None],
+                       get2=g[pg[:, 1]][None, :, None], drop=m[_others(a)][:, None, :],
                        opp_fill=pos[opp_fill] if opp_fill else none)
         c = np.vstack([one, _best(two, b - 1, theirs_e), _best(three, a - 1, lambda c: ours(c)[0])])
         e, cats = ours(c)

@@ -64,6 +64,7 @@ def env(conn, tmp_path, monkeypatch):
         [game("p00", WEEK1[0], 2027, pts=30), game("p00", WEEK1[1], 2027, pts=30)]))
     monkeypatch.setattr(weekly.wh, "load_injuries", lambda c, d: pd.DataFrame(columns=["player_id", "fantasy_status", "return_date"]))
     monkeypatch.setattr(weekly.wh, "load_player_weeks", lambda c: pd.DataFrame({"season": []}))
+    monkeypatch.setattr(weekly.wh, "load_played", lambda c, season, before: set())
     monkeypatch.setattr(weekly, "game_variance", lambda window: np.ones(len(CATEGORIES)))
     monkeypatch.setattr(weekly, "rosters_dirty", lambda rosters_path, league_path: False)
     rows = [{"team": t, "player_id": p, "name": p, "yahoo_positions": "PG", "slot": "PG"} for t, p in zip(TEAMS, ROSTERED)]
@@ -122,6 +123,16 @@ def test_espn_out_all_week_free_agent_not_streamed(env, monkeypatch):
     run(env)
     adds = {r[0] for r in conn.execute("SELECT add_id FROM projection.matchup_stream WHERE team = 'T00'")}
     assert adds and "f2" not in adds
+
+
+def test_unplayed_free_agent_not_streamed(env, monkeypatch):
+    conn, _ = env
+    asked = []
+    monkeypatch.setattr(weekly.wh, "load_played",
+                        lambda c, season, before: asked.append((season, before)) or set(ROSTERED) | {"f1"})
+    run(env)
+    adds = {r[0] for r in conn.execute("SELECT add_id FROM projection.matchup_stream WHERE team = 'T00'")}
+    assert asked == [(2027, AS_OF)] and adds and "f2" not in adds
 
 
 def test_preseason_preview_uses_week_one_and_recommends_every_day(env):

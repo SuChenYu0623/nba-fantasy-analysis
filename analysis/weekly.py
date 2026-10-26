@@ -119,10 +119,12 @@ def remaining_fraction(days: list[date], as_of: date, started: bool) -> float:
 
 def build_inputs(week: LeagueWeek, as_of: date, league: League, opponents: dict[str, str], proj: pd.DataFrame,
                  values: pd.DataFrame, players: pd.DataFrame, schedule: pd.DataFrame, games: pd.DataFrame,
-                 adjustments: pd.DataFrame, tau2: np.ndarray, week_spread: float) -> WeekInputs:
+                 adjustments: pd.DataFrame, tau2: np.ndarray, week_spread: float,
+                 played: set[str] | None = None) -> WeekInputs:
     """整理一週的計算輸入（spec §3.3、§4.1）。schedule 為 mart.fct_team_game（含未開打），games 為 fct_player_game 逐場，
     adjustments 為 active_adjustments 的結果，tau2 為 k_D × τ²_game；week_spread 為放寬係數 a，
-    week_tau2 ＝ tau2 × (1 + a × f²)，f 見 remaining_fraction（as_of 當天有上場或 DNP 紀錄即視為已發生）。"""
+    week_tau2 ＝ tau2 × (1 + a × f²)，f 見 remaining_fraction（as_of 當天有上場或 DNP 紀錄即視為已發生）。
+    played 非空時自由球員只留本季有上場者（injury automation spec §5.2）。"""
     p = proj.set_index("player_id")
     stats = p.rename(columns={"dd_rate": "dd"})[list(STAT_COLUMNS)].astype(float)
     teams = league.active()
@@ -142,6 +144,9 @@ def build_inputs(week: LeagueWeek, as_of: date, league: League, opponents: dict[
     for pid, day in zip(sat["player_id"], sat["game_date"]):
         dnp.setdefault(day, set()).add(pid)
     f = remaining_fraction(week.days, as_of, as_of in actual or as_of in dnp)
+    free_agents = (set(stats.index) & set(roster["player_id"])) - set(league.rosters["player_id"])
+    if played:
+        free_agents &= played
     eligibility = {pid: eligible(pos) for pid, pos in zip(players["player_id"], players["position"].fillna(""))}
     eligibility |= {pid: eligible(pos) for pid, pos in
                     zip(league.rosters["player_id"], league.rosters["yahoo_positions"].fillna(""))}
@@ -160,7 +165,7 @@ def build_inputs(week: LeagueWeek, as_of: date, league: League, opponents: dict[
         pct=league_pct(stats, p["games"].astype(float), pool),
         tau2=np.asarray(tau2, dtype=float),
         week_tau2=week_scale(1.0, week_spread, f) * np.asarray(tau2, dtype=float),  # tau2 已含 k*
-        free_agents=sorted((set(stats.index) & set(roster["player_id"])) - set(league.rosters["player_id"])),
+        free_agents=sorted(free_agents),
     )
 
 
@@ -490,7 +495,7 @@ def run(conn, season: int, as_of: date, params_path: Path, rosters_path: Path, l
     schedule = wh.load_schedule(conn)
     inp = build_inputs(week, as_of, league, opponents(matchups, season, week.week), proj, values, players,
                        schedule[schedule["season"] == season], wh.load_games(conn), adjustments,
-                       variance_scale * game_variance(window), week_spread)
+                       variance_scale * game_variance(window), week_spread, wh.load_played(conn, season, as_of))
     m = Matchup(week, as_of, source, league.my_team, variance_scale, rosters_dirty(rosters_path, league_path),
                 compute(inp))
     with conn.transaction():

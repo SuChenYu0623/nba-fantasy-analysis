@@ -46,6 +46,21 @@ def test_build_state_weekly_amounts_free_agents_and_missing():
     assert state.tau2.tolist() == [1.0] * len(CATEGORIES) and state.me == "A" and state.source == "src"
 
 
+def test_build_state_drops_unplayed_free_agents():
+    league = league_of({"A": [("a1", "PG")], "B": [("b1", "PG")]})
+    state = moves.build_state(proj_rows(["a1", "b1", "f1", "f2"]), pd.Series(dtype=float), 41, league,
+                              {"a1", "b1", "f1", "f2"}, TAU2, 1.0, "src", played={"a1", "f1"})
+    assert state.free_agents == ["f1"] and state.played == frozenset({"a1", "f1"})
+
+
+def test_build_state_without_played_keeps_all_free_agents():
+    league = league_of({"A": [("a1", "PG")], "B": [("b1", "PG")]})
+    for played in (set(), None):
+        state = moves.build_state(proj_rows(["a1", "b1", "f1", "f2"]), pd.Series(dtype=float), 41, league,
+                                  {"a1", "b1", "f1", "f2"}, TAU2, 1.0, "src", played=played)
+        assert state.free_agents == ["f1", "f2"]
+
+
 def test_rostered_player_without_projection_is_zero_and_listed():
     league = league_of({"A": [("a1", "PG"), ("ghost", "BN")], "B": [("b1", "PG")]})
     state = moves.build_state(proj_rows(["a1", "b1"]), pd.Series(dtype=float), 41, league, set(), TAU2, 1.0, "src")
@@ -85,6 +100,7 @@ def _load_env(monkeypatch, weeks_left):
     monkeypatch.setattr(moves.wh, "load_fantasy_weeks", lambda c: weeks.tail(weeks_left))
     monkeypatch.setattr(moves.wh, "load_week_counts", lambda c: {2027: 20})
     monkeypatch.setattr(moves.wh, "load_player_weeks", lambda c: pd.DataFrame({"season": []}))
+    monkeypatch.setattr(moves.wh, "load_played", lambda c, season, before: {f"{season}-{before}"})
     monkeypatch.setattr(moves, "weekly_variance", lambda window: TAU2)
 
 
@@ -112,11 +128,12 @@ def test_load_state_prefers_snapshot_else_preseason(conn, monkeypatch):
     write_projection(conn, 2027, proj, "h")
     write_values(conn, 2027, value_rows(["a1", "b1"]), "h")
     pre = moves.load_state(conn, 2027, league, "g", 1.0, wh.load_players(conn))
-    assert pre.source == "A 季前預測（2027 季）" and pre.as_of is None
+    assert pre.source == "A 季前預測（2027 季）" and pre.as_of is None and pre.played is None
     assert pre.x.loc["a1", "pts"] == pytest.approx(10.0 * 82 / 20)
     _snapshot(conn, date(2026, 11, 3), 10.0)
     mid = moves.load_state(conn, 2027, league, "g", 1.0, wh.load_players(conn))
     assert mid.source == "B 季中快照 2026-11-03" and mid.as_of == date(2026, 11, 3)
+    assert mid.played == frozenset({"2027-2026-11-03"})
     assert mid.x.loc["a1", "pts"] == pytest.approx(10.0 * 82 / 2)  # end_date >= 11-03：11-08、11-15 兩週
 
 
