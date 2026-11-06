@@ -35,6 +35,8 @@
 
 ### 3.1 `league/rosters.csv`（現況，非交易流水）
 
+2026-11-06 起由 `nba sync-rosters` 自動同步，見 `2026-11-06-yahoo-roster-sync-design.md`。
+
 | 欄位 | 必填 | 說明 |
 |---|---|---|
 | `team` | ✓ | 隊名 |

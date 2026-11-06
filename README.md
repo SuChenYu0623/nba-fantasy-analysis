@@ -23,6 +23,7 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 | `venv/bin/nba backfill --season 2026` | 回填整季（`season` 為結束年份：2025 = 2024-25）。可中斷後接續執行 |
 | `venv/bin/nba backfill --season 2027` | 開季前抓下 2026-27 整季賽程 |
 | `venv/bin/nba update` | 每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照（例行賽期間）→ waiver 與交易建議（寫入資料庫）→ 每週對戰（寫入資料庫）→ 備份 |
+| `venv/bin/nba sync-rosters [--login]` | 用 Playwright 從 Yahoo Starting Rosters 頁抓 12 隊名單，依 `mart.dim_player` 對應 ESPN `player_id`，寫 `league/rosters.csv` 並自動 commit（只 `git add league/rosters.csv`，訊息 `chore: update rosters.csv (YYYY-MM-DD HH:MM)`）。結果為 `committed`／`unchanged`／`written_not_committed`（已有其他檔案在 staging 時只寫檔、不 commit）；對不到球員、隊名不在 `league/schedule.csv`、需要登入或驗證失敗時結束碼 1、不寫檔。`.env` 需要 `YAHOO_USERNAME`、`YAHOO_PASSWORD`、`YAHOO_ROSTERS_URL`；瀏覽器登入狀態存在 git 忽略的 `.yahoo-profile/`；`--login` 開可見視窗手動登入，只在 Yahoo 跳驗證碼時才需要。Yahoo 與 ESPN 名字對不到的人，加進 `league/yahoo_aliases.csv`（欄位 `yahoo_player_id`、`player_id`、`note`；有列到就不做名字比對，程式不會自動寫它）。結果記在 `raw.ingest_run`（`command = sync-rosters`），`args.rosters.result` 為上述三種值之一；`nba update` 不會執行它，由每日排程先跑 |
 | `venv/bin/nba fetch-bios` | 補抓缺出生日期的球員（ESPN core API），供年齡曲線使用 |
 | `venv/bin/nba backup` | `pg_dump` 到 `backups/`，保留最近 14 份 |
 
@@ -31,7 +32,7 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 
 ## 每日排程（crontab）
 
-`scripts/daily_update.sh` 每天台灣時間 13:30 執行 `nba update`：先確認 `db` 容器在跑，輸出寫到 `logs/nba-update-YYYY-MM-DD.log`（保留 30 天）；結束碼非 0（含 Docker 沒開、`partial`）時跳 macOS 通知。13:30 配合 Yahoo「Daily – Tomorrow」約 15:00 的截止時間，跑完後還有時間看建議、排陣容。
+`scripts/daily_update.sh` 每天台灣時間 13:30 依序執行 `nba sync-rosters`（從 Yahoo 同步名單）與 `nba update`：先確認 `db` 容器在跑，輸出寫到 `logs/nba-update-YYYY-MM-DD.log`（保留 30 天）；`nba update` 結束碼非 0（含 Docker 沒開、`partial`）時跳 macOS 通知，script 的結束碼也只看 `nba update`；名單同步失敗只另外跳通知、不影響結束碼，`nba update` 照跑（沿用上一份 `rosters.csv`）。13:30 配合 Yahoo「Daily – Tomorrow」約 15:00 的截止時間，跑完後還有時間看建議、排陣容。
 
 安裝（一次）：
 
@@ -93,7 +94,7 @@ venv/bin/pytest
 
 新版本 migration 後，執行 `nba update` / `nba-analysis value` / `nba-analysis moves` / `nba-analysis matchup` 前需先執行 `venv/bin/nba db up`；執行順序為：`nba db up` → `nba-analysis value --season <季>` (填充每場估值) → `nba-analysis moves --season <季>` (寫入 league.roster 與 12 隊資料) → `nba-analysis matchup --season <季>`（寫入本週對戰）。
 
-聯盟名單寫在 `league/rosters.csv`（`team`、`player_id`、`name`、`yahoo_positions`、`slot`），我隊隊名寫在 `league/league.json`。名單有異動時直接修改並 commit；`slot` 為 `IL` 的球員不計入戰力。每次執行 `moves` 都會把名單現況整表覆寫到 `league.roster`（`roster_order` 為名單檔的列序，從 1 起；API 讀這張表並依它排序）。評估標準是該隊每週對 11 隊的預期勝類數（設計：`docs/superpowers/specs/2026-10-03-waiver-trade-design.md`）。
+聯盟名單寫在 `league/rosters.csv`（`team`、`player_id`、`name`、`yahoo_positions`、`slot`），我隊隊名寫在 `league/league.json`。名單每日排程自動從 Yahoo 同步並 commit（設計：`docs/superpowers/specs/2026-11-06-yahoo-roster-sync-design.md`），要改名單請到 Yahoo 改，未 commit 的手動修改會在下次同步時被覆蓋；`slot` 為 `IL` 的球員不計入戰力。每次執行 `moves` 都會把名單現況整表覆寫到 `league.roster`（`roster_order` 為名單檔的列序，從 1 起；API 讀這張表並依它排序）。評估標準是該隊每週對 11 隊的預期勝類數（設計：`docs/superpowers/specs/2026-10-03-waiver-trade-design.md`）。
 
 聯盟週曆寫在 `league/weeks.csv`（`season`、`week`、`start`、`end`、`playoff`；美東日期、含起訖；週次從 1 連號，前後週不可重疊或有空隙；第 7、17 週為 14 天），對戰賽程寫在 `league/schedule.csv`（`season`、`week`、`team_a`、`team_b`，隊名寫法同 `rosters.csv`）。兩個檔案只有 `matchup` 使用，A、B、C 仍用 `fantasy_weeks.csv` 的週一到週日；季後賽對手確定後再補列，某週沒有列時該週只排先發、不算勝率與 streaming。
 
