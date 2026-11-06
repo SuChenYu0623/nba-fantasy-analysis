@@ -14,6 +14,9 @@ class Settings:
     pg_test_db: str
     espn_base_url: str
     espn_core_base_url: str
+    yahoo_username: str
+    yahoo_password: str
+    yahoo_rosters_url: str
 
     def dsn(self, db: str | None = None) -> str:
         return (
@@ -40,4 +43,7 @@ def load_settings() -> Settings:
         pg_test_db=env["PG_TEST_DB"],
         espn_base_url=env["ESPN_BASE_URL"],
         espn_core_base_url=env["ESPN_CORE_BASE_URL"],
+        yahoo_username=env.get("YAHOO_USERNAME", ""),
+        yahoo_password=env.get("YAHOO_PASSWORD", ""),
+        yahoo_rosters_url=env.get("YAHOO_ROSTERS_URL", ""),
     )
