@@ -1,6 +1,6 @@
 #!/bin/bash
 # 每日排程（crontab）：確認資料庫在跑 → nba sync-rosters → nba update → 寫 log、刪 30 天前的 log；失敗時跳 macOS 通知。
-# 名單同步失敗只通知、不擋 nba update（沿用上一份 rosters.csv）；結束碼只看 nba update（Docker 沒開時為 1）。
+# 名單同步失敗（或已寫入但未 commit）只通知、不擋 nba update（沿用上一份 rosters.csv）；結束碼只看 nba update（Docker 沒開時為 1）。
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,8 +13,11 @@ export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
 mkdir -p "$LOG_DIR"
 cd "$ROOT" || exit 1
 
+# 訊息可能含 sync 輸出（球員名、隊名），先刪掉 " 與 \ 以免破壞 AppleScript 字串
 notify() {
-  osascript -e "display notification \"$1\" with title \"NBA 每日更新\"" >/dev/null 2>&1 || true
+  local msg=${1//\\/}
+  msg=${msg//\"/}
+  osascript -e "display notification \"$msg\" with title \"NBA 每日更新\"" >/dev/null 2>&1 || true
 }
 
 {
@@ -24,9 +27,15 @@ notify() {
     code=1
   else
     echo "=== $(date '+%F %T') nba sync-rosters ==="
-    venv/bin/nba sync-rosters
+    sync_out=$(venv/bin/nba sync-rosters 2>&1)
     sync_code=$?
-    [ "$sync_code" -ne 0 ] && notify "名單同步失敗（結束碼 $sync_code），請看 logs/$(basename "$LOG")"
+    printf '%s\n' "$sync_out"
+    sync_first=${sync_out%%$'\n'*}
+    if [ "$sync_code" -ne 0 ]; then
+      notify "名單同步失敗：$sync_first"
+    elif [ "$sync_first" = "written_not_committed" ]; then
+      notify "名單已寫入但未 commit：staging 有其他檔案，請手動處理"
+    fi
     echo "=== $(date '+%F %T') nba update ==="
     venv/bin/nba update
     code=$?

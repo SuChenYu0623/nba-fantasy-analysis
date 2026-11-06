@@ -43,6 +43,14 @@ def test_to_rows_rejects_unknown_slot():
         to_rows([yahoo_team("T", [yahoo_player("NA", "A")])])
 
 
+def test_to_rows_rejects_missing_player_id_on_non_empty_row():
+    ghost = {**yahoo_player("BN", "Ghost"), "playerId": None}
+    with pytest.raises(RosterSyncError) as exc:
+        to_rows([yahoo_team("T", [ghost])])
+    first, detail = str(exc.value).splitlines()
+    assert "playerId" in first and detail == "T: Ghost"
+
+
 @pytest.mark.parametrize("raw, expected", [
     ("Alperen Şengün", "alperen sengun"),
     ("Luka Dončić", "luka doncic"),

@@ -121,7 +121,7 @@
 
 ```
 league/
-├── rosters.csv          # 新：聯盟名單（人工維護）
+├── rosters.csv          # 新：聯盟名單（每日自動從 Yahoo 同步）
 └── league.json          # 新：我隊隊名
 analysis/
 ├── league.py            # 新：讀取與驗證名單，整表覆寫到 league.roster（write_roster；roster_order 為名單檔列序）

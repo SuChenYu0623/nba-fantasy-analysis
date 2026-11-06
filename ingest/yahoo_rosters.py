@@ -1,4 +1,5 @@
-"""Yahoo 聯盟名單同步：Yahoo JSON 列轉換、球員名字正規化與對應 ESPN player_id。"""
+"""Yahoo 聯盟名單同步：用 Playwright 抓 Starting Rosters 頁、轉換 JSON 列、正規化球員名字並對應 ESPN player_id，
+寫 league/rosters.csv 並 commit，由 sync 串起整個流程。"""
 
 import csv
 import io
@@ -30,7 +31,7 @@ _SLOT_MAP = {"IL+": "IL", "UTIL": "Util"}
 
 
 class RosterSyncError(Exception):
-    """同步失敗、不寫檔。訊息第一行是可讀原因，後面每行一個細項。"""
+    """同步失敗。訊息第一行是可讀原因，後面每行一個細項。"""
 
 
 @dataclass(frozen=True)
@@ -43,12 +44,16 @@ class YahooRow:
 
 
 def to_rows(teams: list[dict]) -> list[YahooRow]:
-    """把各隊 Yahoo JSON 攤平成列；空格位（playerId 為 None）略過，順序依輸入。"""
+    """把各隊 Yahoo JSON 攤平成列；只略過 `(Empty)` 空格位，其他缺 playerId 的列視為抓取異常，順序依輸入。"""
     rows = []
     for team in teams:
         for p in team["players"]:
-            if p["playerId"] is None:
+            if p["name"] == "(Empty)":
                 continue
+            if p["playerId"] is None:
+                raise RosterSyncError(
+                    f"Yahoo 回傳的球員缺 playerId\n{team['teamName']}: {p['name']}"
+                )
             slot = _SLOT_MAP.get(p["slot"], p["slot"])
             if slot not in SLOTS:
                 raise RosterSyncError(

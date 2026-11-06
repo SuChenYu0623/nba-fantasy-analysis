@@ -7,8 +7,12 @@ import pytest
 from analysis.league import SLOTS
 from ingest.yahoo_rosters import PARSE_SCRIPT, to_rows
 
+CHROME = Path("/Applications/Google Chrome.app")
 FIXTURE = Path(__file__).parent / "fixtures" / "yahoo_startingrosters.html"
-pytestmark = pytest.mark.skipif(not FIXTURE.exists(), reason="沒有 Yahoo 頁面 fixture")
+pytestmark = [
+    pytest.mark.skipif(not FIXTURE.exists(), reason="沒有 Yahoo 頁面 fixture"),
+    pytest.mark.skipif(not CHROME.exists(), reason="沒有安裝系統 Chrome"),
+]
 
 
 def test_parse_script_reads_twelve_teams():
