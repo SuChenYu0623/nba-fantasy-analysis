@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 
 import pytest
 
@@ -13,7 +14,9 @@ from ingest.yahoo_rosters import (
     render_csv,
     to_rows,
     validate_csv,
+    write_and_commit,
 )
+from tests.support import git, repo
 
 
 def yahoo_team(name, players):
@@ -135,3 +138,38 @@ def test_validate_rejects_team_missing_from_schedule(tmp_path):
     with pytest.raises(RosterSyncError) as exc:
         validate_csv(render_csv(rows), league, sched, set(map(str, range(12))))
     assert "Renamed" in str(exc.value)
+
+
+NOW = datetime(2026, 11, 6, 13, 30)
+NEW = "team,player_id,name,yahoo_positions,slot\nT,2,B,PG,BN\n"
+
+
+def test_unchanged_content_is_not_committed(tmp_path):
+    root = repo(tmp_path)
+    assert write_and_commit(root, (root / "league" / "rosters.csv").read_text(), NOW) == "unchanged"
+    assert git(root, "rev-list", "--count", "HEAD").strip() == "1"
+
+
+def test_changed_content_commits_only_rosters(tmp_path):
+    root = repo(tmp_path)
+    (root / "other.txt").write_text("dirty")
+    assert write_and_commit(root, NEW, NOW) == "committed"
+    assert git(root, "log", "-1", "--format=%s").strip() == "chore: update rosters.csv (2026-11-06 13:30)"
+    assert git(root, "show", "--name-only", "--format=", "HEAD").split() == ["league/rosters.csv"]
+    assert git(root, "status", "--porcelain").strip() == "M other.txt"
+
+
+def test_staged_files_block_commit_but_file_is_written(tmp_path):
+    root = repo(tmp_path)
+    (root / "other.txt").write_text("staged")
+    git(root, "add", "other.txt")
+    assert write_and_commit(root, NEW, NOW) == "written_not_committed"
+    assert (root / "league" / "rosters.csv").read_text() == NEW
+    assert git(root, "rev-list", "--count", "HEAD").strip() == "1"
+
+
+def test_manual_edits_are_overwritten(tmp_path):
+    root = repo(tmp_path)
+    (root / "league" / "rosters.csv").write_text("manual")
+    assert write_and_commit(root, NEW, NOW) == "committed"
+    assert (root / "league" / "rosters.csv").read_bytes() == NEW.encode()

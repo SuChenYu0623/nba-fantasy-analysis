@@ -2,9 +2,11 @@
 
 import csv
 import io
+import subprocess
 import tempfile
 import unicodedata
 from dataclasses import astuple, dataclass
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -152,3 +154,24 @@ def validate_csv(
             f"有 {len(missing)} 個隊名不在 {schedule_path.name}，Yahoo 隊名可能改了\n"
             + "\n".join(missing)
         )
+
+
+def write_and_commit(root: Path, text: str, now: datetime) -> str:
+    """內容有變才寫 league/rosters.csv 並 commit，回傳 unchanged / committed / written_not_committed。
+    git 寫入只有 add 與 commit 這個檔案；index 裡已有別的 staged 內容時只寫檔不 commit，
+    避免把使用者手上還沒打算提交的東西一起帶進自動 commit。"""
+    path = root / "league" / "rosters.csv"
+    if path.exists() and path.read_text(encoding="utf-8") == text:
+        return "unchanged"
+    path.write_text(text, encoding="utf-8")
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=root, check=True, capture_output=True, text=True
+        ).stdout
+
+    if git("diff", "--cached", "--name-only").strip():
+        return "written_not_committed"
+    git("add", "league/rosters.csv")
+    git("commit", "-m", f"chore: update rosters.csv ({now.strftime('%Y-%m-%d %H:%M')})")
+    return "committed"

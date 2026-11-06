@@ -1,4 +1,5 @@
 import json
+import subprocess
 from datetime import date, datetime
 from pathlib import Path
 
@@ -102,3 +103,20 @@ def truncate_projection(conn) -> None:
         "projection.matchup_run, projection.matchup_team, projection.matchup_category, projection.matchup_lineup, "
         "projection.matchup_stream, projection.matchup_out, league.roster"
     )
+
+
+def git(root, *args):
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
+
+
+def repo(tmp_path, content="team,player_id,name,yahoo_positions,slot\nT,1,A,PG,BN\n"):
+    """在 tmp_path 建一個只有 league/rosters.csv 與 other.txt 的 git repo（一個 init commit）。"""
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.email", "t@example.test")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "league").mkdir()
+    (tmp_path / "league" / "rosters.csv").write_text(content, encoding="utf-8")
+    (tmp_path / "other.txt").write_text("x")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-q", "-m", "init")
+    return tmp_path
