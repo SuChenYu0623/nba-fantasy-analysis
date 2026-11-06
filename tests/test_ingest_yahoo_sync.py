@@ -65,3 +65,12 @@ def test_cli_requires_rosters_url(monkeypatch):
     monkeypatch.setattr("ingest.cli.load_settings", lambda: replace(load_settings(), yahoo_rosters_url=""))
     result = CliRunner().invoke(app, ["sync-rosters"])
     assert result.exit_code == 1 and "YAHOO_ROSTERS_URL" in result.output
+
+
+def test_cli_login_error_exits_1_with_message(monkeypatch):
+    def boom(s):
+        raise RosterSyncError("登入視窗逾時：5 分鐘內沒有完成登入\nURL：x")
+
+    monkeypatch.setattr("ingest.cli.interactive_login", boom)
+    result = CliRunner().invoke(app, ["sync-rosters", "--login"])
+    assert result.exit_code == 1 and result.output.startswith("登入視窗逾時")

@@ -20,7 +20,7 @@ from ingest.dbt import run_dbt
 from ingest.espn import EspnClient
 from ingest.load import finish_run, start_run
 from ingest.pipeline import RunStats
-from ingest.yahoo_rosters import fetch_rosters, interactive_login, sync
+from ingest.yahoo_rosters import RosterSyncError, fetch_rosters, interactive_login, sync
 
 ALEMBIC_INI = Path(__file__).resolve().parent.parent / "alembic.ini"
 
@@ -74,7 +74,11 @@ def sync_rosters(
         typer.echo(".env 缺 YAHOO_ROSTERS_URL")
         raise typer.Exit(1)
     if login:
-        interactive_login(settings)
+        try:
+            interactive_login(settings)
+        except RosterSyncError as exc:
+            typer.echo(str(exc))
+            raise typer.Exit(1)
         raise typer.Exit(0)
     with psycopg.connect(settings.dsn()) as conn:
         res = sync(conn, settings, ROOT, fetch_rosters)

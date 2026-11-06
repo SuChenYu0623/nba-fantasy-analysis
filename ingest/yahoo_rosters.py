@@ -4,6 +4,7 @@ import csv
 import io
 import subprocess
 import tempfile
+import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import astuple, dataclass
@@ -205,72 +206,111 @@ class SyncResult:
     errors: list[str]
 
 
-def _login(page, settings: Settings) -> None:
+# 整個抓取（含登入）的時間上限，避免卡住排程後面的 nba update（spec §6）
+FETCH_BUDGET_SECONDS = 120
+
+
+def _remaining_ms(deadline: float, step_default_ms: float) -> float:
+    """這一步可用的逾時：步驟預設值與剩餘預算取小者。
+    下限 1 ms 而不是 0，因為 Playwright 的 timeout=0 代表「不限時」。"""
+    return max(1, min(step_default_ms, (deadline - time.monotonic()) * 1000))
+
+
+def _login(page, settings: Settings, timeout: Callable[[float], float]) -> None:
     """Yahoo 兩步登入：先帳號、再密碼（選擇器依 2026-11 實際頁面）。"""
-    page.fill('input[name="username"]', settings.yahoo_username)
-    page.click('button[name="signin"]')
-    page.fill("input#login-passwd", settings.yahoo_password)
+    page.fill('input[name="username"]', settings.yahoo_username, timeout=timeout(30_000))
+    page.click('button[name="signin"]', timeout=timeout(30_000))
+    page.fill("input#login-passwd", settings.yahoo_password, timeout=timeout(30_000))
     # 密碼頁有好幾顆 submit（含拒絕），按 Enter 等同按 Next
-    page.press("input#login-passwd", "Enter")
+    page.press("input#login-passwd", "Enter", timeout=timeout(30_000))
     # 密碼通過後 Yahoo 可能先跳 passkey 推銷頁（/account/upsell/），此時 session 已建立，
     # 由呼叫端重新導回名單頁即可；停在其他登入頁（驗證碼、確認身分）則會逾時
     page.wait_for_url(lambda url: "login.yahoo.com" not in url or "/account/upsell/" in url,
-                      wait_until="domcontentloaded")
+                      wait_until="domcontentloaded", timeout=timeout(30_000))
+
+
+def _browser_error(exc: Exception, step: str, page) -> RosterSyncError:
+    """非逾時的 Playwright 錯誤（profile 被鎖、net::ERR_*、JS 錯誤）轉成第一行可讀的訊息。"""
+    first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+    url = page.url if page is not None else "（尚未開啟頁面）"
+    return RosterSyncError(f"Yahoo 抓取失敗：{first}\n步驟：{step}\nURL：{url}")
 
 
 def fetch_rosters(settings: Settings) -> list[dict]:
     """以持久 profile 開名單頁；被導去登入頁就自動登入一次，再執行 PARSE_SCRIPT 取各隊名單。"""
+    from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from playwright.sync_api import sync_playwright
 
+    deadline = time.monotonic() + FETCH_BUDGET_SECONDS
+
+    def timeout(step_default_ms: float) -> float:
+        return _remaining_ms(deadline, step_default_ms)
+
     url = settings.yahoo_rosters_url
-    step = "開啟瀏覽器"
+    step, page, context = "開啟瀏覽器", None, None
     with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(
-            str(PROFILE_DIR), channel="chrome", headless=HEADLESS
-        )
         try:
-            context.set_default_timeout(30_000)
+            context = p.chromium.launch_persistent_context(
+                str(PROFILE_DIR), channel="chrome", headless=HEADLESS, timeout=timeout(30_000)
+            )
             page = context.pages[0] if context.pages else context.new_page()
-            try:
-                step = "載入名單頁"
-                page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-                if "login.yahoo.com" in page.url:
-                    step = "自動登入"
-                    _login(page, settings)
-                    step = "登入後載入名單頁"
-                    page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-                if "/startingrosters" not in page.url:
-                    raise RosterSyncError(
-                        f"需要人工登入：請執行 nba sync-rosters --login\n步驟：{step}\nURL：{page.url}"
-                    )
-                step = "等待名單表格"
-                page.wait_for_selector('table[id^="Tst-team-"]')
-                return page.evaluate(PARSE_SCRIPT)
-            except PlaywrightTimeoutError as exc:
-                # 登入步驟逾時多半是卡在驗證碼／確認身分頁；其他步驟逾時是頁面本身沒載入
-                reason = ("需要人工登入：請執行 nba sync-rosters --login" if step == "自動登入"
-                          else "Yahoo 頁面載入逾時")
-                raise RosterSyncError(f"{reason}\n步驟：{step}（逾時）\nURL：{page.url}") from exc
+            step = "載入名單頁"
+            page.goto(url, wait_until="domcontentloaded", timeout=timeout(60_000))
+            if "login.yahoo.com" in page.url:
+                step = "自動登入"
+                _login(page, settings, timeout)
+                step = "登入後載入名單頁"
+                page.goto(url, wait_until="domcontentloaded", timeout=timeout(60_000))
+            if "/startingrosters" not in page.url:
+                raise RosterSyncError(
+                    f"需要人工登入：請執行 nba sync-rosters --login\n步驟：{step}\nURL：{page.url}"
+                )
+            step = "等待名單表格"
+            page.wait_for_selector('table[id^="Tst-team-"]', timeout=timeout(30_000))
+            step = "解析名單"
+            return page.evaluate(PARSE_SCRIPT)
+        except PlaywrightTimeoutError as exc:
+            # 登入步驟逾時多半是卡在驗證碼／確認身分頁；其他步驟逾時是頁面本身沒載入或用完整體預算
+            reason = ("需要人工登入：請執行 nba sync-rosters --login" if step == "自動登入"
+                      else "Yahoo 頁面載入逾時")
+            url_now = page.url if page is not None else "（尚未開啟頁面）"
+            raise RosterSyncError(f"{reason}\n步驟：{step}（逾時）\nURL：{url_now}") from exc
+        except PlaywrightError as exc:
+            raise _browser_error(exc, step, page) from exc
         finally:
-            context.close()
+            if context is not None:
+                context.close()
 
 
 def interactive_login(settings: Settings) -> None:
     """開有畫面的視窗到名單頁，等使用者自己登入、回到名單頁後關閉，session 存在 PROFILE_DIR。"""
+    from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from playwright.sync_api import sync_playwright
 
+    step, page, context = "開啟瀏覽器", None, None
     with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(
-            str(PROFILE_DIR), channel="chrome", headless=False
-        )
         try:
+            context = p.chromium.launch_persistent_context(
+                str(PROFILE_DIR), channel="chrome", headless=False
+            )
             page = context.pages[0] if context.pages else context.new_page()
+            step = "開啟名單頁"
             page.goto(settings.yahoo_rosters_url, wait_until="domcontentloaded", timeout=60_000)
             print("請在視窗中登入", flush=True)
+            step = "等待使用者登入"
             page.wait_for_url("**/startingrosters*", wait_until="domcontentloaded", timeout=300_000)
+        except PlaywrightTimeoutError as exc:
+            url_now = page.url if page is not None else "（尚未開啟頁面）"
+            raise RosterSyncError(
+                f"登入視窗逾時：5 分鐘內沒有完成登入\n步驟：{step}（逾時）\nURL：{url_now}"
+            ) from exc
+        except PlaywrightError as exc:
+            raise _browser_error(exc, step, page) from exc
         finally:
-            context.close()
+            if context is not None:
+                context.close()
 
 
 def sync(

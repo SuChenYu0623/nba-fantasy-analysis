@@ -182,3 +182,15 @@ def test_hand_edit_restored_to_head_is_unchanged(tmp_path):
     assert write_and_commit(root, head_text, NOW) == "unchanged"
     assert (root / "league" / "rosters.csv").read_text() == head_text
     assert git(root, "rev-list", "--count", "HEAD").strip() == "1"
+
+
+def test_remaining_ms_clamps_to_step_default_and_budget(monkeypatch):
+    from ingest import yahoo_rosters
+
+    monkeypatch.setattr(yahoo_rosters.time, "monotonic", lambda: 100.0)
+    # 預算還很多：用步驟預設值
+    assert yahoo_rosters._remaining_ms(200.0, 30_000) == 30_000
+    # 只剩 5 秒：壓到剩餘預算
+    assert yahoo_rosters._remaining_ms(105.0, 30_000) == 5_000
+    # 預算用完：最小 1 ms（Playwright 的 0 代表不限時）
+    assert yahoo_rosters._remaining_ms(90.0, 30_000) == 1

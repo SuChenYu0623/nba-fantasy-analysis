@@ -15,10 +15,16 @@ def test_parse_script_reads_twelve_teams():
     pw = pytest.importorskip("playwright.sync_api")
     with pw.sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome", headless=True)
-        page = browser.new_page()
-        page.goto(FIXTURE.as_uri())
-        teams = page.evaluate(PARSE_SCRIPT)
-        browser.close()
+        try:
+            # fixture 是渲染後的 DOM，不需要跑頁面自己的 script；開著的話內嵌 script 會觸發導頁，
+            # evaluate 時偶發「Execution context was destroyed」
+            page = browser.new_page(java_script_enabled=False)
+            # 只放行 fixture 本身，頁面內的外部 script／圖片一律擋掉，測試不連網
+            page.route("**/*", lambda r: r.continue_() if r.request.url.startswith("file:") else r.abort())
+            page.goto(FIXTURE.as_uri())
+            teams = page.evaluate(PARSE_SCRIPT)
+        finally:
+            browser.close()
     assert len(teams) == 12
     rows = to_rows(teams)
     assert all(r.slot in SLOTS for r in rows)
