@@ -1,6 +1,15 @@
 import pytest
 
-from ingest.yahoo_rosters import RosterSyncError, normalize_name, to_rows
+from ingest.yahoo_rosters import (
+    CatalogPlayer,
+    RosterRow,
+    RosterSyncError,
+    YahooRow,
+    load_aliases,
+    match_players,
+    normalize_name,
+    to_rows,
+)
 
 
 def yahoo_team(name, players):
@@ -36,3 +45,43 @@ def test_to_rows_rejects_unknown_slot():
 ])
 def test_normalize_name(raw, expected):
     assert normalize_name(raw) == expected
+
+
+def yrow(name, pid="y1", team="T", slot="BN", positions="PG"):
+    return YahooRow(team, pid, name, positions, slot)
+
+
+def cat(pid, name, active=True):
+    return CatalogPlayer(pid, name, active)
+
+
+def test_match_exact_after_normalization():
+    out = match_players([yrow("Alperen Şengün"), yrow("Jaren Jackson Jr.", "y2")],
+                        [cat("1", "Alperen Sengun"), cat("2", "Jaren Jackson Jr.")], {})
+    assert [(r.player_id, r.name) for r in out] == [("1", "Alperen Şengün"), ("2", "Jaren Jackson Jr.")]
+    assert out[0] == RosterRow("T", "1", "Alperen Şengün", "PG", "BN")
+
+
+def test_match_alias_wins_over_name():
+    out = match_players([yrow("Nic Claxton", "y9")], [cat("5", "Nicolas Claxton")], {"y9": "5"})
+    assert out[0].player_id == "5"
+
+
+def test_match_prefers_current_roster_when_names_collide():
+    out = match_players([yrow("Jalen Johnson")], [cat("1", "Jalen Johnson", False), cat("2", "Jalen Johnson", True)], {})
+    assert out[0].player_id == "2"
+
+
+def test_match_collects_all_unmatched_and_raises():
+    with pytest.raises(RosterSyncError) as exc:
+        match_players([yrow("Nobody One", "y1"), yrow("Jalen Johnson", "y2"), yrow("Nobody Two", "y3", team="U")],
+                      [cat("1", "Jalen Johnson", True), cat("2", "Jalen Johnson", True)], {})
+    text = str(exc.value)
+    assert "T: Nobody One (yahoo y1)" in text and "T: Jalen Johnson (yahoo y2)" in text and "U: Nobody Two (yahoo y3)" in text
+
+
+def test_load_aliases(tmp_path):
+    p = tmp_path / "a.csv"
+    p.write_text("yahoo_player_id,player_id,note\n6153,4066636,Nic/Nicolas\n")
+    assert load_aliases(p) == {"6153": "4066636"}
+    assert load_aliases(tmp_path / "missing.csv") == {}
