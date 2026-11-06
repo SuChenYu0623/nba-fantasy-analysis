@@ -161,17 +161,26 @@ def write_and_commit(root: Path, text: str, now: datetime) -> str:
     git 寫入只有 add 與 commit 這個檔案；index 裡已有別的 staged 內容時只寫檔不 commit，
     避免把使用者手上還沒打算提交的東西一起帶進自動 commit。"""
     path = root / "league" / "rosters.csv"
-    if path.exists() and path.read_text(encoding="utf-8") == text:
+    data = text.encode("utf-8")
+    # 逐 byte 比對，read_text 會把 CRLF 正規化而漏掉差異
+    if path.exists() and path.read_bytes() == data:
         return "unchanged"
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(data)
 
     def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", *args], cwd=root, check=True, capture_output=True, text=True
-        ).stdout
+        try:
+            return subprocess.run(
+                ["git", *args], cwd=root, check=True, capture_output=True, text=True
+            ).stdout
+        except subprocess.CalledProcessError as exc:
+            detail = "\n".join(x.strip() for x in (exc.stderr, exc.stdout) if x and x.strip())
+            raise RosterSyncError(f"git {args[0]} 失敗\n{detail}") from exc
 
     if git("diff", "--cached", "--name-only").strip():
         return "written_not_committed"
     git("add", "league/rosters.csv")
+    # 使用者手改過但未 commit、而 Yahoo 資料等於 HEAD：寫檔等於還原，add 後沒有東西可 commit
+    if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=root).returncode == 0:
+        return "unchanged"
     git("commit", "-m", f"chore: update rosters.csv ({now.strftime('%Y-%m-%d %H:%M')})")
     return "committed"

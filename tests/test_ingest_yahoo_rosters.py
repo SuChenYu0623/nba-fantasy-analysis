@@ -173,3 +173,12 @@ def test_manual_edits_are_overwritten(tmp_path):
     (root / "league" / "rosters.csv").write_text("manual")
     assert write_and_commit(root, NEW, NOW) == "committed"
     assert (root / "league" / "rosters.csv").read_bytes() == NEW.encode()
+
+
+def test_hand_edit_restored_to_head_is_unchanged(tmp_path):
+    root = repo(tmp_path)
+    head_text = (root / "league" / "rosters.csv").read_text()
+    (root / "league" / "rosters.csv").write_text("manual")
+    assert write_and_commit(root, head_text, NOW) == "unchanged"
+    assert (root / "league" / "rosters.csv").read_text() == head_text
+    assert git(root, "rev-list", "--count", "HEAD").strip() == "1"

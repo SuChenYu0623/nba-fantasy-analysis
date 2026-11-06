@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from datetime import date, datetime
 from pathlib import Path
@@ -106,7 +107,9 @@ def truncate_projection(conn) -> None:
 
 
 def git(root, *args):
-    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
+    # 清掉 GIT_* 環境變數，避免在 git hook 內跑 pytest 時誤操作到真正的專案 repo
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True, env=env).stdout
 
 
 def repo(tmp_path, content="team,player_id,name,yahoo_positions,slot\nT,1,A,PG,BN\n"):
