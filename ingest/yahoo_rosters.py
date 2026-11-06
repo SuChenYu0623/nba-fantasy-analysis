@@ -1,11 +1,15 @@
 """Yahoo 聯盟名單同步：Yahoo JSON 列轉換、球員名字正規化與對應 ESPN player_id。"""
 
 import csv
+import io
+import tempfile
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from pathlib import Path
 
-from analysis.league import SLOTS
+import pandas as pd
+
+from analysis.league import ROSTER_COLUMNS, SLOTS, LeagueError, load_league
 
 # Yahoo 的格位名稱 → 專案 CSV 的格位名稱
 _SLOT_MAP = {"IL+": "IL", "UTIL": "Util"}
@@ -116,3 +120,35 @@ def match_players(
             f"有 {len(unmatched)} 位球員對不到 player_id，請補進別名檔\n" + "\n".join(unmatched)
         )
     return out
+
+
+def render_csv(rows: list[RosterRow]) -> str:
+    """表頭加每列；只有含逗號的欄位會加引號（如 "PF,C"）。"""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(ROSTER_COLUMNS)
+    writer.writerows(astuple(r) for r in rows)
+    return buf.getvalue()
+
+
+def validate_csv(
+    text: str, league_path: Path, schedule_path: Path, known_players: set[str]
+) -> None:
+    """寫檔前驗證：沿用 load_league 的規則，再確認每個隊名都在 schedule.csv 裡。
+    只寫暫存檔給 load_league 讀，不碰 league/rosters.csv。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp) / "rosters.csv"
+        tmp_path.write_text(text, encoding="utf-8")
+        try:
+            league = load_league(tmp_path, league_path, known_players)
+        except LeagueError as exc:
+            raise RosterSyncError(str(exc)) from exc
+
+    schedule = pd.read_csv(schedule_path, dtype=str, keep_default_na=False)
+    scheduled = set(schedule["team_a"]) | set(schedule["team_b"])
+    missing = [t for t in dict.fromkeys(league.rosters["team"]) if t not in scheduled]
+    if missing:
+        raise RosterSyncError(
+            f"有 {len(missing)} 個隊名不在 {schedule_path.name}，Yahoo 隊名可能改了\n"
+            + "\n".join(missing)
+        )

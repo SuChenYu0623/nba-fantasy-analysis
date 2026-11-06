@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from ingest.yahoo_rosters import (
@@ -8,7 +10,9 @@ from ingest.yahoo_rosters import (
     load_aliases,
     match_players,
     normalize_name,
+    render_csv,
     to_rows,
+    validate_csv,
 )
 
 
@@ -85,3 +89,49 @@ def test_load_aliases(tmp_path):
     p.write_text("yahoo_player_id,player_id,note\n6153,4066636,Nic/Nicolas\n")
     assert load_aliases(p) == {"6153": "4066636"}
     assert load_aliases(tmp_path / "missing.csv") == {}
+
+
+def rrow(team, pid, name="P", pos="SF,PF", slot="BN"):
+    return RosterRow(team, pid, name, pos, slot)
+
+
+def test_render_csv_quotes_only_commas():
+    text = render_csv([rrow("IU 信徒", "1", "Alperen Şengün", "PF,C", "C"), rrow("T", "2", "B", "C", "IL")])
+    assert text == 'team,player_id,name,yahoo_positions,slot\nIU 信徒,1,Alperen Şengün,"PF,C",C\nT,2,B,C,IL\n'
+
+
+def league_files(tmp_path, teams):
+    (tmp_path / "league.json").write_text(json.dumps({"my_team": teams[0]}, ensure_ascii=False))
+    sched = "season,week,team_a,team_b\n" + "".join(f"2027,1,{a},{b}\n" for a, b in zip(teams[::2], teams[1::2]))
+    (tmp_path / "schedule.csv").write_text(sched)
+    return tmp_path / "league.json", tmp_path / "schedule.csv"
+
+
+TEAMS = [f"T{i}" for i in range(12)]
+
+
+def twelve():
+    return [rrow(t, str(i)) for i, t in enumerate(TEAMS)]
+
+
+def test_validate_passes_for_well_formed_csv(tmp_path):
+    validate_csv(render_csv(twelve()), *league_files(tmp_path, TEAMS), set(map(str, range(12))))
+
+
+def test_validate_rejects_duplicate_player(tmp_path):
+    rows = twelve() + [rrow("T0", "1")]
+    with pytest.raises(RosterSyncError, match="duplicates"):
+        validate_csv(render_csv(rows), *league_files(tmp_path, TEAMS), set(map(str, range(12))))
+
+
+def test_validate_rejects_partial_page(tmp_path):
+    with pytest.raises(RosterSyncError, match="12 teams"):
+        validate_csv(render_csv(twelve()[:7]), *league_files(tmp_path, TEAMS), set(map(str, range(12))))
+
+
+def test_validate_rejects_team_missing_from_schedule(tmp_path):
+    rows = twelve()[:-1] + [rrow("Renamed", "11")]
+    league, sched = league_files(tmp_path, TEAMS)
+    with pytest.raises(RosterSyncError) as exc:
+        validate_csv(render_csv(rows), league, sched, set(map(str, range(12))))
+    assert "Renamed" in str(exc.value)
