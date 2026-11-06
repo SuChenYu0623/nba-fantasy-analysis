@@ -11,8 +11,8 @@ from alembic.config import Config
 from analysis import inseason as analysis_inseason
 from analysis import moves as analysis_moves
 from analysis import weekly as analysis_weekly
-from analysis.cli import (INSEASON_ADJUSTMENTS_PATH, LEAGUE_PATH, PARAMS_PATH, ROSTERS_PATH, SCHEDULE_PATH,
-                          WEEKS_PATH)
+from analysis.cli import (INSEASON_ADJUSTMENTS_PATH, LEAGUE_PATH, PARAMS_PATH, ROOT, ROSTERS_PATH,
+                          SCHEDULE_PATH, WEEKS_PATH)
 from ingest import pipeline
 from ingest.backup import backup_db
 from ingest.config import load_settings
@@ -20,6 +20,7 @@ from ingest.dbt import run_dbt
 from ingest.espn import EspnClient
 from ingest.load import finish_run, start_run
 from ingest.pipeline import RunStats
+from ingest.yahoo_rosters import fetch_rosters, interactive_login, sync
 
 ALEMBIC_INI = Path(__file__).resolve().parent.parent / "alembic.ini"
 
@@ -61,6 +62,24 @@ def fetch_bios() -> None:
 def backup() -> None:
     """pg_dump 到 backups/，保留最近 14 份。"""
     typer.echo(backup_db(load_settings()))
+
+
+@app.command("sync-rosters")
+def sync_rosters(
+    login: bool = typer.Option(False, "--login", help="以有畫面的視窗開啟登入頁，等使用者登入完成後存下 session"),
+) -> None:
+    """從 Yahoo 抓聯盟名單，更新 league/rosters.csv 並自動 commit。"""
+    settings = load_settings()
+    if not settings.yahoo_rosters_url:
+        typer.echo(".env 缺 YAHOO_ROSTERS_URL")
+        raise typer.Exit(1)
+    if login:
+        interactive_login(settings)
+        raise typer.Exit(0)
+    with psycopg.connect(settings.dsn()) as conn:
+        res = sync(conn, settings, ROOT, fetch_rosters)
+    typer.echo(res.result if res.status == "success" else "\n".join(res.errors))
+    raise typer.Exit(0 if res.status == "success" else 1)
 
 
 def _run(command: str, args: dict, job: Callable[..., RunStats], backup: bool,

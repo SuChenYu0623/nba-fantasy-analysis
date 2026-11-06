@@ -5,13 +5,21 @@ import io
 import subprocess
 import tempfile
 import unicodedata
+from collections.abc import Callable
 from dataclasses import astuple, dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
+from analysis.cli import ROOT
 from analysis.league import ROSTER_COLUMNS, SLOTS, LeagueError, load_league
+from ingest.config import Settings
+from ingest.load import finish_run, start_run
+
+ALIASES_PATH = ROOT / "league" / "yahoo_aliases.csv"
+PROFILE_DIR = ROOT / ".yahoo-profile"
 
 # Yahoo 的格位名稱 → 專案 CSV 的格位名稱
 _SLOT_MAP = {"IL+": "IL", "UTIL": "Util"}
@@ -184,3 +192,57 @@ def write_and_commit(root: Path, text: str, now: datetime) -> str:
         return "unchanged"
     git("commit", "-m", f"chore: update rosters.csv ({now.strftime('%Y-%m-%d %H:%M')})")
     return "committed"
+
+
+@dataclass
+class SyncResult:
+    status: str  # success / failed
+    result: str  # unchanged / committed / written_not_committed，失敗時為 failed
+    players: int
+    errors: list[str]
+
+
+def fetch_rosters(settings: Settings) -> list[dict]:
+    """Task 8 補上：以 Playwright 抓 Yahoo 各隊名單。"""
+    raise NotImplementedError
+
+
+def interactive_login(settings: Settings) -> None:
+    """Task 8 補上：開有畫面的視窗讓使用者登入並存下 session。"""
+    raise NotImplementedError
+
+
+def sync(
+    conn,
+    settings: Settings,
+    root: Path,
+    fetch: Callable[[Settings], list[dict]],
+    catalog: Callable[[Any], list[CatalogPlayer]] = load_catalog,
+    now: Callable[[], datetime] = datetime.now,
+) -> SyncResult:
+    """抓 Yahoo 名單 → 對應 player_id → 驗證 → 寫檔並 commit，結果記進 raw.ingest_run。
+    RosterSyncError 視為預期內的失敗；其他例外記下 repr 後照樣往外拋。"""
+    url = settings.yahoo_rosters_url
+    run_id = start_run(conn, "sync-rosters", {"url": url})
+    conn.commit()
+    status, result, players, errors = "failed", "failed", 0, []
+    try:
+        known = catalog(conn)
+        rows = match_players(to_rows(fetch(settings)), known, load_aliases(root / "league" / "yahoo_aliases.csv"))
+        text = render_csv(rows)
+        validate_csv(text, root / "league" / "league.json", root / "league" / "schedule.csv",
+                     {c.player_id for c in known})
+        result = write_and_commit(root, text, now())
+        status, players = "success", len(rows)
+    except RosterSyncError as exc:
+        errors = [str(exc)]
+    except BaseException as exc:
+        errors = [repr(exc)]
+        raise
+    finally:
+        conn.rollback()
+        finish_run(conn, run_id, status, {"players": players},
+                   [{"table": "rosters", "key": None, "url": url, "error": e} for e in errors],
+                   {"rosters": {"result": result}})
+        conn.commit()
+    return SyncResult(status, result, players, errors)
