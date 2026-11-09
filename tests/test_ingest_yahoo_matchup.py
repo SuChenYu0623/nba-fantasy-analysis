@@ -32,8 +32,9 @@ def _evaluate(fixture: Path) -> dict:
         try:
             # fixture 是渲染後的 DOM，不需要跑頁面自己的 script
             page = browser.new_page(java_script_enabled=False)
-            # 只放行 fixture 本身，頁面內的外部資源一律擋掉，測試不連網
-            page.route("**/*", lambda r: r.continue_() if r.request.url.startswith("file:") else r.abort())
+            # fixture 沒有 <meta charset>，file:// 載入時 Chrome 會猜編碼；固定以 utf-8 回應。只放行 fixture 本身，頁面內的外部資源一律擋掉，測試不連網
+            page.route("**/*", lambda r: r.fulfill(path=str(fixture), content_type="text/html; charset=utf-8")
+                       if r.request.url.startswith("file:") else r.abort())
             page.goto(fixture.as_uri())
             return page.evaluate(MATCHUP_SCRIPT)
         finally:
