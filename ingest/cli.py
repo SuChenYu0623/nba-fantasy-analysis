@@ -103,8 +103,11 @@ def sync_rosters(
         # 名單與比分各自成敗：名單頁整個失敗時，比分失敗原因沿用名單頁的錯誤
         page = fetched[0].matchup if fetched else None
         page_error = pre_error or (fetched[0].matchup_error if fetched else res.errors[0].splitlines()[0])
-        score = sync_score(conn, page, page_error, prev_states, espn, ROOT, now)
-    typer.echo(f"比分：{score.message}")
+        try:
+            message = sync_score(conn, page, page_error, prev_states, espn, ROOT, now).message
+        except Exception as exc:  # sync_score 已把這次記成 failed；退出碼只看名單，不讓排程誤報名單失敗
+            message = f"比分抓取失敗：{(repr(exc).splitlines() or [''])[0]}"
+    typer.echo(f"比分：{message}")
     raise typer.Exit(0 if res.status == "success" else 1)
 
 

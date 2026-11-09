@@ -1,4 +1,5 @@
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -10,6 +11,7 @@ from analysis.moves import RunResult as MovesResult
 from analysis.weekly import RunResult as MatchupResult
 from ingest import pipeline
 from ingest.pipeline import RunStats
+from ingest.yahoo_rosters import SyncResult
 from tests.support import truncate_projection
 
 runner = CliRunner()
@@ -331,3 +333,25 @@ def test_update_runs_matchup_after_moves_failure(env, conn, monkeypatch):
     args, status, counts, errors = last_run(conn)[1:5]
     assert status == "partial" and [e["table"] for e in errors] == ["moves"]
     assert counts == {"matchup_run": 1} and args["matchup"] == MATCHUP_MESSAGE
+
+
+def test_sync_rosters_score_exception_does_not_change_exit_code(env, monkeypatch):
+    monkeypatch.setenv("YAHOO_ROSTERS_URL", "https://example.test/rosters")
+    monkeypatch.setattr(cli, "score_plan", lambda now, root: None)
+    monkeypatch.setattr(cli, "fetch_rosters", lambda *a, **k: SimpleNamespace(matchup=None, matchup_error=None))
+
+    def fake_sync(conn, settings, root, fetch):
+        fetch(settings)
+        return SyncResult("success", "committed", 12, [])
+
+    monkeypatch.setattr(cli, "sync", fake_sync)
+
+    def boom(*a, **k):
+        raise RuntimeError("連線中斷\n第二行")
+
+    monkeypatch.setattr(cli, "sync_score", boom)
+    result = runner.invoke(cli.app, ["sync-rosters"])
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines[0] == "committed"
+    assert lines[1] == "比分：比分抓取失敗：RuntimeError('連線中斷\\n第二行')"
