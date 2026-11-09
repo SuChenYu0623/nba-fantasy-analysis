@@ -3,7 +3,6 @@
 
 import csv
 import io
-import json
 import re
 import subprocess
 import tempfile
@@ -252,12 +251,11 @@ def _browser_error(exc: Exception, step: str, page) -> RosterSyncError:
     return RosterSyncError(f"Yahoo 抓取失敗：{first}\n步驟：{step}\nURL：{url}")
 
 
-def _fetch_matchup(page, rosters_url: str, teams: list[dict], week: int, timeout: Callable[[float], float]):
+def _fetch_matchup(page, rosters_url: str, teams: list[dict], week: int, my_team: str, timeout: Callable[[float], float]):
     """在同一個 session 開我隊的對戰頁並解析，回傳 (頁面資料, 錯誤訊息第一行)；對戰頁失敗不影響名單。"""
     from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-    my_team = json.loads((ROOT / "league" / "league.json").read_text(encoding="utf-8"))["my_team"]
     ids = [t["teamId"] for t in teams if t["teamName"] == my_team]
     if len(ids) != 1:
         return None, f"Yahoo 名單頁找不到我隊：{my_team}"
@@ -277,9 +275,9 @@ def _fetch_matchup(page, rosters_url: str, teams: list[dict], week: int, timeout
         return None, _browser_error(exc, step, page).args[0].splitlines()[0]
 
 
-def fetch_rosters(settings: Settings, week: int | None = None) -> YahooFetch:
+def fetch_rosters(settings: Settings, week: int | None = None, my_team: str = "") -> YahooFetch:
     """以持久 profile 開名單頁；被導去登入頁就自動登入一次，再執行 PARSE_SCRIPT 取各隊名單與頁面日期。
-    week 不是 None 時，同一個 session 接著開我隊該週的對戰頁抓累計比分。"""
+    week 不是 None 時，同一個 session 接著開 my_team 該週的對戰頁抓累計比分。"""
     from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from playwright.sync_api import sync_playwright
@@ -313,7 +311,7 @@ def fetch_rosters(settings: Settings, week: int | None = None) -> YahooFetch:
             step = "解析名單"
             parsed = page.evaluate(PARSE_SCRIPT)
             matchup, matchup_error = (None, None) if week is None else _fetch_matchup(
-                page, url, parsed["teams"], week, timeout)
+                page, url, parsed["teams"], week, my_team, timeout)
             roster_date = date.fromisoformat(parsed["date"]) if parsed["date"] else None
             return YahooFetch(parsed["teams"], roster_date, matchup, matchup_error)
         except PlaywrightTimeoutError as exc:

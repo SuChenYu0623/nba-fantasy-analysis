@@ -9,7 +9,7 @@ import pytest
 
 from analysis.categories import STAT_COLUMNS
 from ingest.espn import EspnError, Fetched
-from ingest.yahoo_matchup import (MATCHUP_SCRIPT, ScoreError, ScoreRow, coverage_error, score_week,
+from ingest.yahoo_matchup import (MATCHUP_SCRIPT, ScoreError, ScoreRow, coverage_error, prev_day_states, score_plan,
                                   sync_score, to_scores)
 
 CHROME = Path("/Applications/Google Chrome.app")
@@ -151,6 +151,7 @@ class FakeEspn:
 
 
 QUIET = {D7: ["post", "post"], D8: ["pre"]}
+PREV = ["post", "post"]  # 抓取前觀察到的 D7 狀態
 
 
 def _latest_run(conn):
@@ -158,18 +159,18 @@ def _latest_run(conn):
         "SELECT id, command, status, args, errors FROM raw.ingest_run ORDER BY id DESC LIMIT 1").fetchone()
 
 
-def test_score_week_none_on_first_day_of_week(root):
-    assert score_week(datetime(2026, 11, 9, 14, 30, tzinfo=TAIPEI), root) is None
+def test_score_plan_none_on_first_day_of_week(root):
+    assert score_plan(datetime(2026, 11, 9, 14, 30, tzinfo=TAIPEI), root) is None
 
 
-def test_score_week_returns_week_in_progress(root):
-    week = score_week(datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI), root)
+def test_score_plan_returns_week_in_progress(root):
+    week = score_plan(datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI), root).week
     assert (week.season, week.week) == (2027, 3)
 
 
 def test_sync_score_skips_on_first_day_of_week(conn, root):
     espn = FakeEspn({})
-    res = sync_score(conn, None, None, espn, root, datetime(2026, 11, 9, 14, 30, tzinfo=TAIPEI))
+    res = sync_score(conn, None, None, None, espn, root, datetime(2026, 11, 9, 14, 30, tzinfo=TAIPEI))
     assert res.status == "skipped" and espn.asked == []
     assert conn.execute("SELECT count(*) FROM raw.yahoo_matchup_score").fetchone()[0] == 0
     assert _latest_run(conn)[2] == "success"
@@ -177,8 +178,8 @@ def test_sync_score_skips_on_first_day_of_week(conn, root):
 
 def test_sync_score_success_writes_two_rows_with_coverage(conn, root):
     espn = FakeEspn(QUIET)
-    res = sync_score(conn, _page(), None, espn, root, datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI))
-    assert res.status == "success" and espn.asked == [D7, D8]
+    res = sync_score(conn, _page(), None, PREV, espn, root, datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI))
+    assert res.status == "success" and espn.asked == [D8]
     rows = conn.execute(
         "SELECT run_id, season, week, team, coverage_through, fgm, fga, dd "
         "FROM raw.yahoo_matchup_score ORDER BY team").fetchall()
@@ -193,7 +194,7 @@ def test_sync_score_success_writes_two_rows_with_coverage(conn, root):
 
 def test_sync_score_page_error_records_failed_run(conn, root):
     msg = "需要人工登入：請執行 nba sync-rosters --login"
-    res = sync_score(conn, None, msg, FakeEspn(QUIET), root, datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI))
+    res = sync_score(conn, None, msg, PREV, FakeEspn(QUIET), root, datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI))
     assert res.status == "failed" and res.message.startswith("比分抓取失敗：需要人工登入")
     assert conn.execute("SELECT count(*) FROM raw.yahoo_matchup_score").fetchone()[0] == 0
     run = _latest_run(conn)
@@ -201,8 +202,8 @@ def test_sync_score_page_error_records_failed_run(conn, root):
 
 
 def test_sync_score_rejects_unfinished_games(conn, root):
-    espn = FakeEspn({D7: ["post", "in"], D8: ["pre"]})
-    res = sync_score(conn, _page(), None, espn, root, datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI))
+    espn = FakeEspn({D8: ["pre"]})
+    res = sync_score(conn, _page(), None, ["post", "in"], espn, root, datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI))
     assert res.status == "failed"
     assert res.message.startswith("比分抓取失敗：Yahoo 對戰比分不可用：2026-11-07 還有比賽沒打完")
     assert conn.execute("SELECT count(*) FROM raw.yahoo_matchup_score").fetchone()[0] == 0
@@ -211,13 +212,20 @@ def test_sync_score_rejects_unfinished_games(conn, root):
 
 def test_sync_score_espn_failure_is_failed_result(conn, root):
     espn = FakeEspn(EspnError("http://espn/scoreboard", "HTTP 500"))
-    res = sync_score(conn, _page(), None, espn, root, datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI))
+    res = sync_score(conn, _page(), None, PREV, espn, root, datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI))
     assert res.status == "failed" and res.message.startswith("比分抓取失敗：ESPN")
     assert _latest_run(conn)[2] == "failed"
 
 
 def test_sync_score_page_mismatch_is_failed_result(conn, root):
     page = {**_page(), "week": 4}
-    res = sync_score(conn, page, None, FakeEspn(QUIET), root, datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI))
+    res = sync_score(conn, page, None, PREV, FakeEspn(QUIET), root, datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI))
     assert res.status == "failed" and "週次不符" in res.message
     assert conn.execute("SELECT count(*) FROM raw.yahoo_matchup_score").fetchone()[0] == 0
+
+
+def test_prev_day_states_reports_espn_failure():
+    now = datetime(2026, 11, 8, 14, 30, tzinfo=TAIPEI)
+    assert prev_day_states(FakeEspn(QUIET), now) == (["post", "post"], None)
+    states, error = prev_day_states(FakeEspn(EspnError("http://espn/scoreboard", "HTTP 500")), now)
+    assert states is None and error.startswith("ESPN 查詢 2026-11-07 賽程失敗")

@@ -68,8 +68,8 @@ class ScorePlan:
     opponent: str
 
 
-def _plan(now: datetime, root: Path) -> ScorePlan | None:
-    """這次是否需要 Yahoo 比分：週起始日（as_of 當天以前沒有比賽）或我隊本週沒有對手都不需要。"""
+def score_plan(now: datetime, root: Path) -> ScorePlan | None:
+    """這次是否需要 Yahoo 比分（None 表示不需要，呼叫端不必開對戰頁）：週起始日（as_of 當天以前沒有比賽）或我隊本週沒有對手都不需要。"""
     as_of = now.astimezone(ET).date()
     league = root / "league"
     my_team = json.loads((league / "league.json").read_text(encoding="utf-8"))["my_team"]
@@ -85,7 +85,7 @@ def _plan(now: datetime, root: Path) -> ScorePlan | None:
 
 def score_week(now: datetime, root: Path) -> LeagueWeek | None:
     """需要抓比分的那一週；None 表示這次不需要，呼叫端不必開對戰頁。"""
-    plan = _plan(now, root)
+    plan = score_plan(now, root)
     return None if plan is None else plan.week
 
 
@@ -99,10 +99,30 @@ def _first_line(text: str) -> str:
     return (text.strip().splitlines() or [""])[0]
 
 
-def sync_score(conn, page: dict | None, page_error: str | None, espn: EspnClient, root: Path,
-               now: datetime) -> ScoreResult:
+def _states(espn: EspnClient, day: date) -> list[str]:
+    try:
+        events = espn.scoreboard(day).payload["events"]
+    except EspnError as exc:
+        raise ScoreError(f"ESPN 查詢 {day.isoformat()} 賽程失敗：{exc.reason}") from exc
+    return [e["status"]["type"]["state"] for e in events]
+
+
+def prev_day_states(espn: EspnClient, now: datetime) -> tuple[list[str] | None, str | None]:
+    """抓 Yahoo 之前先查 as_of - 1 的比賽狀態：「全部結束」要在抓取前觀察到才證明累計已涵蓋；
+    回傳 (狀態列表, None) 或 (None, 失敗訊息)。"""
+    day = now.astimezone(ET).date() - timedelta(days=1)
+    try:
+        return _states(espn, day), None
+    except ScoreError as exc:
+        return None, str(exc)
+
+
+def sync_score(conn, page: dict | None, page_error: str | None, prev_states: list[str] | None,
+               espn: EspnClient, root: Path, now: datetime) -> ScoreResult:
     """驗證涵蓋範圍後把我隊這場的週累計比分寫進 raw.yahoo_matchup_score，自己記一筆 raw.ingest_run。
-    只查 as_of - 1 與 as_of 兩天的 ESPN 狀態，更早的日子必然已結束。ScoreError、涵蓋不符、ESPN 失敗記 failed；
+    只查 as_of - 1 與 as_of 兩天的 ESPN 狀態，更早的日子必然已結束。時序是證據的一部分：as_of - 1 的狀態
+    （prev_states）必須在抓 Yahoo 之前由 prev_day_states 取得，as_of 的狀態則在這裡、抓取之後才查——
+    抓取後才發現的「全部結束」可能是抓取之後才打完的，不能證明數字涵蓋了它。ScoreError、涵蓋不符、ESPN 失敗記 failed；
     其他例外記下 repr 後照樣往外拋。page 與 page_error 是 fetch_rosters 的對戰頁結果。"""
     as_of = now.astimezone(ET).date()
     coverage_through = as_of - timedelta(days=1)
@@ -112,7 +132,7 @@ def sync_score(conn, page: dict | None, page_error: str | None, espn: EspnClient
     status, result, errors, rows = "failed", None, [], 0
     try:
         try:
-            plan = _plan(now, root)
+            plan = score_plan(now, root)
         except (OSError, KeyError, ValueError) as exc:
             raise ScoreError(f"讀不到聯盟週曆或賽程設定：{_first_line(str(exc)) or type(exc).__name__}") from exc
         if plan is None:
@@ -122,12 +142,10 @@ def sync_score(conn, page: dict | None, page_error: str | None, espn: EspnClient
             args["week"] = plan.week.week
             if page_error is not None or page is None:
                 raise ScoreError(page_error or "Yahoo 對戰頁沒有資料")
-            for key, day in (("espn_prev_states", coverage_through), ("espn_today_states", as_of)):
-                try:
-                    events = espn.scoreboard(day).payload["events"]
-                except EspnError as exc:
-                    raise ScoreError(f"ESPN 查詢 {day.isoformat()} 賽程失敗：{exc.reason}") from exc
-                args[key] = [e["status"]["type"]["state"] for e in events]
+            if prev_states is None:
+                raise ScoreError("沒有抓取前的 ESPN 比賽狀態")
+            args["espn_prev_states"] = prev_states
+            args["espn_today_states"] = _states(espn, as_of)
             problem = coverage_error(args["espn_prev_states"], args["espn_today_states"], coverage_through, as_of)
             if problem:
                 raise ScoreError(problem)

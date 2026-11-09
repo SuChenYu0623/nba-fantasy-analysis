@@ -120,7 +120,7 @@ def cli_env(monkeypatch, conn, settings, tmp_path, fetch):
 
 
 def test_cli_prints_score_line_and_exit_code_follows_rosters(monkeypatch, conn, settings, tmp_path):
-    cli_env(monkeypatch, conn, settings, tmp_path, lambda s, week: fetched(matchup=MATCHUP))
+    cli_env(monkeypatch, conn, settings, tmp_path, lambda s, week, my_team: fetched(matchup=MATCHUP))
     result = CliRunner().invoke(app, ["sync-rosters"])
     lines = result.output.splitlines()
     assert result.exit_code == 0 and lines[0] == "committed" and lines[1].startswith("比分：")
@@ -129,7 +129,7 @@ def test_cli_prints_score_line_and_exit_code_follows_rosters(monkeypatch, conn, 
 
 def test_cli_score_failure_does_not_change_exit_code(monkeypatch, conn, settings, tmp_path):
     cli_env(monkeypatch, conn, settings, tmp_path,
-            lambda s, week: fetched(matchup_error="需要人工登入：請執行 nba sync-rosters --login"))
+            lambda s, week, my_team: fetched(matchup_error="需要人工登入：請執行 nba sync-rosters --login"))
     result = CliRunner().invoke(app, ["sync-rosters"])
     lines = result.output.splitlines()
     assert result.exit_code == 0 and lines[0] == "committed"
@@ -139,7 +139,7 @@ def test_cli_score_failure_does_not_change_exit_code(monkeypatch, conn, settings
 def test_roster_failure_does_not_block_score(monkeypatch, conn, settings, tmp_path):
     bad = page()
     bad[3]["players"][0]["name"] = "Nobody"
-    cli_env(monkeypatch, conn, settings, tmp_path, lambda s, week: fetched(bad, matchup=MATCHUP))
+    cli_env(monkeypatch, conn, settings, tmp_path, lambda s, week, my_team: fetched(bad, matchup=MATCHUP))
     result = CliRunner().invoke(app, ["sync-rosters"])
     assert result.exit_code == 1 and "T3: Nobody" in result.output
     assert result.output.splitlines()[-1].startswith("比分：")
@@ -147,7 +147,7 @@ def test_roster_failure_does_not_block_score(monkeypatch, conn, settings, tmp_pa
 
 
 def test_roster_page_failure_still_records_score_failure(monkeypatch, conn, settings, tmp_path):
-    def boom(s, week):
+    def boom(s, week, my_team):
         raise RosterSyncError("需要人工登入：請執行 nba sync-rosters --login\n步驟：自動登入")
 
     cli_env(monkeypatch, conn, settings, tmp_path, boom)
@@ -156,3 +156,41 @@ def test_roster_page_failure_still_records_score_failure(monkeypatch, conn, sett
     assert result.output.splitlines()[-1] == "比分：比分抓取失敗：需要人工登入：請執行 nba sync-rosters --login"
     run = conn.execute("SELECT status FROM raw.ingest_run WHERE command = 'sync-matchup-score'").fetchone()
     assert run[0] == "failed"
+
+
+def test_cli_checks_previous_day_before_scrape(monkeypatch, conn, settings, tmp_path):
+    """as_of - 1 的狀態在抓取前還是 in，抓完再查才變 post：必須以抓取前為準，判為失敗。"""
+    events = []
+
+    class Espn:
+        def scoreboard(self, day):
+            events.append(("espn", day))
+            state = "pre" if day == date(2026, 11, 8) else ("in" if ("fetch",) not in events else "post")
+            return Fetched("http://espn", {"events": [{"status": {"type": {"state": state}}}]})
+
+    def fetch(s, week, my_team):
+        events.append(("fetch",))
+        return fetched(matchup=MATCHUP)
+
+    cli_env(monkeypatch, conn, settings, tmp_path, fetch)
+    monkeypatch.setattr("ingest.cli.EspnClient", lambda *a, **k: Espn())
+    result = CliRunner().invoke(app, ["sync-rosters"])
+    assert events[0] == ("espn", date(2026, 11, 7)) and events[1] == ("fetch",)
+    lines = result.output.splitlines()
+    assert result.exit_code == 0 and lines[0] == "committed"
+    assert lines[1].startswith("比分：比分抓取失敗：Yahoo 對戰比分不可用：2026-11-07 還有比賽沒打完")
+    assert conn.execute("SELECT count(*) FROM raw.yahoo_matchup_score").fetchone()[0] == 0
+
+
+def test_cli_espn_failure_before_scrape_does_not_block_rosters(monkeypatch, conn, settings, tmp_path):
+    from ingest.espn import EspnError
+
+    class Espn:
+        def scoreboard(self, day):
+            raise EspnError("http://espn", "HTTP 500")
+
+    cli_env(monkeypatch, conn, settings, tmp_path, lambda s, week, my_team: fetched(matchup=MATCHUP))
+    monkeypatch.setattr("ingest.cli.EspnClient", lambda *a, **k: Espn())
+    result = CliRunner().invoke(app, ["sync-rosters"])
+    lines = result.output.splitlines()
+    assert result.exit_code == 0 and lines[0] == "committed" and lines[1].startswith("比分：比分抓取失敗：ESPN")

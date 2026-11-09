@@ -20,7 +20,7 @@ from ingest.dbt import run_dbt
 from ingest.espn import EspnClient
 from ingest.load import finish_run, start_run
 from ingest.pipeline import ET, RunStats
-from ingest.yahoo_matchup import score_week, sync_score
+from ingest.yahoo_matchup import prev_day_states, score_plan, sync_score
 from ingest.yahoo_rosters import RosterSyncError, YahooFetch, fetch_rosters, interactive_login, sync
 
 ALEMBIC_INI = Path(__file__).resolve().parent.parent / "alembic.ini"
@@ -83,23 +83,27 @@ def sync_rosters(
         raise typer.Exit(0)
     now = datetime.now(ET)
     try:
-        week = score_week(now, ROOT)
+        plan = score_plan(now, ROOT)
     except (OSError, KeyError, ValueError):
-        week = None  # 設定檔有問題：不開對戰頁，sync_score 會把原因記成比分失敗
+        plan = None  # 設定檔有問題：不開對戰頁，sync_score 會把原因記成比分失敗
+    espn = EspnClient(settings.espn_base_url, core_base_url=settings.espn_core_base_url)
+    # as_of - 1 的比賽狀態要在抓 Yahoo 之前查；失敗只算比分失敗，不擋名單
+    prev_states, pre_error = prev_day_states(espn, now) if plan else (None, None)
     fetched: list[YahooFetch] = []
 
     def fetch(s):
-        fetched.append(fetch_rosters(s, week.week if week else None))
+        week = plan.week.week if plan and not pre_error else None
+        fetched.append(fetch_rosters(s, week, plan.my_team if plan else ""))
         return fetched[0]
 
     with psycopg.connect(settings.dsn()) as conn:
         res = sync(conn, settings, ROOT, fetch)
+        # 先印名單結果：sync_score 若意外拋例外，每日排程通知用的第一行也不會不見
+        typer.echo(res.result if res.status == "success" else "\n".join(res.errors))
         # 名單與比分各自成敗：名單頁整個失敗時，比分失敗原因沿用名單頁的錯誤
         page = fetched[0].matchup if fetched else None
-        page_error = fetched[0].matchup_error if fetched else res.errors[0].splitlines()[0]
-        espn = EspnClient(settings.espn_base_url, core_base_url=settings.espn_core_base_url)
-        score = sync_score(conn, page, page_error, espn, ROOT, now)
-    typer.echo(res.result if res.status == "success" else "\n".join(res.errors))
+        page_error = pre_error or (fetched[0].matchup_error if fetched else res.errors[0].splitlines()[0])
+        score = sync_score(conn, page, page_error, prev_states, espn, ROOT, now)
     typer.echo(f"比分：{score.message}")
     raise typer.Exit(0 if res.status == "success" else 1)
 
