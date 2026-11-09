@@ -91,13 +91,13 @@
 ### 4.1 目標週與日期
 
 - `as_of` ＝ 執行當下的美東日期（`analysis.inseason.today_et`）。
-- 目標週 ＝ 包含 `as_of + 1 天` 的那一週。`as_of + 1` 早於第 1 週時取第 1 週（開季前預覽）；晚於最後一週時不執行，記為略過。
+- 目標週 ＝ 包含 `as_of + 1 天` 的那一週。`as_of + 1` 早於第 1 週時取第 1 週（開季前預覽）；晚於最後一週時不執行，記為略過。（2026-11-09 起依 open_from，見 2026-11-09-yahoo-matchup-score-design.md）
 - 本週的每一天分三類：
 
 | 日期 | 數據 | 陣容 |
 |---|---|---|
 | `< as_of` | 實際（`fct_player_game`） | 推算（依價值） |
-| `= as_of` | 預測（已有實際紀錄則用實際） | 已鎖定，推算（依價值），不給建議 （2026-11-09 起依 open_from，見 2026-11-09-yahoo-matchup-score-design.md） |
+| `= as_of` | 預測（已有實際紀錄則用實際） | 已鎖定，推算（依價值），不給建議（2026-11-09 起依 open_from，見 2026-11-09-yahoo-matchup-score-design.md） |
 | `> as_of` | 預測 | 我方依 §4.3 建議；對手依價值 |
 
 ### 4.2 每類數量與勝率
@@ -168,7 +168,7 @@
 
 ### 5.2 執行
 
-- `nba-analysis matchup --season 2027`：寫資料庫，終端機印出我隊摘要（對手、E、11 類勝率與標籤、明天先發、streaming 前 5）。
+- `nba-analysis matchup --season 2027`：寫資料庫，終端機印出我隊摘要（對手、E、11 類勝率與標籤、明天先發、streaming 前 5）。（2026-11-09 起依 open_from，見 2026-11-09-yahoo-matchup-score-design.md）
 - `nba update`：在 C 之後呼叫同一個函式 `analysis.weekly.run(conn, season, ...)`。
   - **略過**：`weeks.csv`、`schedule.csv`、`rosters.csv`、`league.json` 或 `params.json` 的 `matchup` 區塊不存在；或已過最後一週。原因寫入 `raw.ingest_run.args.matchup`，不算錯誤。
   - **失敗**：寫入 `raw.ingest_run.errors`，狀態 `partial`，不擋備份。
@@ -243,7 +243,7 @@ migrations/versions/0007_matchup_schema.py
 | 目標週 | 開季前取第 1 週；週末最後一天取下一週；14 天週；季末略過 |
 | 每類數量 | 已發生日用實際、未發生日用預測；命中率類線性化與手算一致 |
 | 勝率 | 剩餘場次 0 時依實際判定；剩餘場次越少越篤定 |
-| 先發 | 位置資格與最大匹配；超過上限時移除 ΔE 損失最小者；IL 與傷病期間不上場；鎖定日不給建議 |
+| 先發 | 位置資格與最大匹配；超過上限時移除 ΔE 損失最小者；IL 與傷病期間不上場；鎖定日不給建議（2026-11-09 起依 open_from，見 2026-11-09-yahoo-matchup-score-design.md） |
 | Streaming | 明顯較好的自由球員排第一；新簽球員 `as_of` 當天不上場；ΔE ≤ 0 不列 |
 | 季後賽對手未定 | 只排陣容、勝率與 streaming 為空 |
 | 寫入 | 12 隊同一個 transaction；多次執行並存 |
