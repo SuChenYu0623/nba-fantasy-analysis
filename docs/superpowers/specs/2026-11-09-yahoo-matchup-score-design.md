@@ -1,7 +1,7 @@
 # 當週真實比分與坐板凳建議 — 設計文件
 
 - 日期：2026-11-09
-- 狀態：analysis 已實作；API／web 待做
+- 狀態：analysis 已實作；API／web 計畫已寫（2026-11-10）
 - 修訂對象：`2026-10-04-weekly-matchup-design.md`（D）的「已發生數據」來源與每日先發建議；`2026-10-04-matchup-win-probability-design.md` 的 trim 規則（amendment §3.2）
 - 範圍：analysis（抓取、儲存、模型）、API（多回傳的欄位）、web（對戰頁的顯示）
 
@@ -116,6 +116,17 @@
 - 對戰頁的每日先發：被建議坐板凳的人，該天格子顯示「建議坐板凳」，並顯示那天坐人讓本週勝率 +x%。版面細節由 builder 依現有 `LineupTable` 的風格決定。
 - 抓不到比分的那天，對戰頁顯示「今日無建議」與失敗原因，取代本週勝率、類別表、先發建議與 streaming。換人試算顯示同樣的原因。
 - API 需要多回傳：坐板凳標記與勝率增量、這天是否無建議及原因。欄位設計由 builder 決定，屬 API 介面變更，要同步更新 `src/api/schema.d.ts`。
+
+**2026-11-10 定案（使用者已確認）：**
+
+- `GET /api/matchup` 新增三個欄位：
+  - `run.open_from`：可調整陣容的第一天，舊的 run 為 null。
+  - `unavailable_reason`：這隊今天不出建議的原因，有建議時為 null。此時 `groups` 也為 null。
+  - `lineup.players[].bench_gain`：建議坐板凳的日子 → 當天本週勝率增量（0–1），沒有就是 `{}`。
+- `/api/matchup/swaps` 不改：抓不到比分那天，analysis 的 `SwapUnavailable` 本來就是 `SwapNotFound` 的子類別，會回 404 並附上原因。
+- 每日先發表：有 `bench_gain` 的格子分兩行，第一行「板凳」，第二行用綠色小字顯示「建議坐板凳 +1.4%」（格式同 Streaming 的 ΔW）。
+- 今日無建議：標題區照常顯示週次與對手，勝率的位置改成「今日無建議」，下一行是原因；「類別」「每日先發」「Streaming 建議」「換人試算」四個區塊不顯示，「本週對戰總覽」保留。
+- 我這組在總覽中沒有勝率，所以會從總覽消失（現有行為），使用者接受。
 
 ## 6. 非目標
 
