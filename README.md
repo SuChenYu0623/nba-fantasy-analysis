@@ -23,7 +23,7 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 | `venv/bin/nba backfill --season 2026` | 回填整季（`season` 為結束年份：2025 = 2024-25）。可中斷後接續執行 |
 | `venv/bin/nba backfill --season 2027` | 開季前抓下 2026-27 整季賽程 |
 | `venv/bin/nba update` | 每日更新：賽程、summary、名單、傷病、新聞 → dbt → 季中快照（例行賽期間）→ waiver 與交易建議（寫入資料庫）→ 每週對戰（寫入資料庫）→ 備份 |
-| `venv/bin/nba sync-rosters [--login]` | 用 Playwright 從 Yahoo Starting Rosters 頁抓 12 隊名單，依 `mart.dim_player` 對應 ESPN `player_id`，寫 `league/rosters.csv` 並自動 commit（只 `git add league/rosters.csv`，訊息 `chore: update rosters.csv (YYYY-MM-DD HH:MM)`）。結果為 `committed`／`unchanged`／`written_not_committed`（已有其他檔案在 staging 時只寫檔、不 commit）；對不到球員、隊名不在 `league/schedule.csv`、需要登入或驗證失敗、抓取逾時或瀏覽器錯誤、`.env` 缺 `YAHOO_ROSTERS_URL` 時結束碼 1，這些情況不會寫檔；`git add`／`git commit` 失敗時檔案已寫入，同樣結束碼 1。自動 commit 會落在目前 checkout 的分支，排程時間請讓 repo 停在 `main`（不要在 rebase／merge 途中）。失敗時的處理：對手改隊名 → 改 `league/schedule.csv`（若是我隊改名，也改 `league/league.json` 的 `my_team`）後重跑 `venv/bin/nba sync-rosters`；沒有 GUI session、網路中斷或 Chrome profile 被佔用 → 看 log 後手動重跑；Yahoo 跳驗證頁 → 執行 `--login`。`.env` 需要 `YAHOO_USERNAME`、`YAHOO_PASSWORD`、`YAHOO_ROSTERS_URL`；瀏覽器登入狀態存在 git 忽略的 `.yahoo-profile/`；Yahoo 會擋 headless 登入，所以抓取時會開一個可見的 Chrome 視窗（排程執行時螢幕上也會短暫出現，跑完自動關閉）；`--login` 開可見視窗手動登入，只在 Yahoo 跳驗證碼時才需要。Yahoo 與 ESPN 名字對不到的人，加進 `league/yahoo_aliases.csv`（欄位 `yahoo_player_id`、`player_id`、`note`；有列到就不做名字比對，程式不會自動寫它）。結果記在 `raw.ingest_run`（`command = sync-rosters`），`args.rosters.result` 為上述三種值之一；`nba update` 不會執行它，由每日排程先跑 |
+| `venv/bin/nba sync-rosters [--login]` | 用 Playwright 從 Yahoo Starting Rosters 頁抓 12 隊名單，依 `mart.dim_player` 對應 ESPN `player_id`，寫 `league/rosters.csv` 並自動 commit（只 `git add league/rosters.csv`，訊息 `chore: update rosters.csv (YYYY-MM-DD HH:MM)`）。結果為 `committed`／`unchanged`／`written_not_committed`（已有其他檔案在 staging 時只寫檔、不 commit）；對不到球員、隊名不在 `league/schedule.csv`、需要登入或驗證失敗、抓取逾時或瀏覽器錯誤、`.env` 缺 `YAHOO_ROSTERS_URL` 時結束碼 1，這些情況不會寫檔；`git add`／`git commit` 失敗時檔案已寫入，同樣結束碼 1。自動 commit 會落在目前 checkout 的分支，排程時間請讓 repo 停在 `main`（不要在 rebase／merge 途中）。失敗時的處理：對手改隊名 → 改 `league/schedule.csv`（若是我隊改名，也改 `league/league.json` 的 `my_team`）後重跑 `venv/bin/nba sync-rosters`；沒有 GUI session、網路中斷或 Chrome profile 被佔用 → 看 log 後手動重跑；Yahoo 跳驗證頁 → 執行 `--login`。`.env` 需要 `YAHOO_USERNAME`、`YAHOO_PASSWORD`、`YAHOO_ROSTERS_URL`；瀏覽器登入狀態存在 git 忽略的 `.yahoo-profile/`；Yahoo 會擋 headless 登入，所以抓取時會開一個可見的 Chrome 視窗（排程執行時螢幕上也會短暫出現，跑完自動關閉）；`--login` 開可見視窗手動登入，只在 Yahoo 跳驗證碼時才需要。Yahoo 與 ESPN 名字對不到的人，加進 `league/yahoo_aliases.csv`（欄位 `yahoo_player_id`、`player_id`、`note`；有列到就不做名字比對，程式不會自動寫它）。結果記在 `raw.ingest_run`（`command = sync-rosters`），`args.rosters.result` 為上述三種值之一；同一次執行在名單之後多印一行 `比分：…`：同一個瀏覽器 session 只在需要時才開 Yahoo 對戰頁，抓本週 11 類累計比分，寫入 `raw.yahoo_matchup_score`，結果記在 `raw.ingest_run`（`command = sync-matchup-score`）；比分是否涵蓋本週證據，用 ESPN 本週前一天（as_of−1）的比賽狀態在抓 Yahoo 之前查、as_of 當天的狀態在抓取之後查，每週第一天不需要。比分抓取失敗時該行以 `比分抓取失敗：` 開頭，只代表比分失敗，不擋名單同步、不影響 `sync-rosters` 結束碼（結束碼只看名單結果），也不擋 `nba update`；`nba update` 不會執行它，由每日排程先跑 |
 | `venv/bin/nba fetch-bios` | 補抓缺出生日期的球員（ESPN core API），供年齡曲線使用 |
 | `venv/bin/nba backup` | `pg_dump` 到 `backups/`，保留最近 14 份 |
 
@@ -32,7 +32,7 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 
 ## 每日排程（crontab）
 
-`scripts/daily_update.sh` 每天台灣時間 13:30 依序執行 `nba sync-rosters`（從 Yahoo 同步名單）與 `nba update`：先確認 `db` 容器在跑，輸出寫到 `logs/nba-update-YYYY-MM-DD.log`（保留 30 天）；`nba update` 結束碼非 0（含 Docker 沒開、`partial`）時跳 macOS 通知，script 的結束碼也只看 `nba update`；名單同步失敗（通知內容為同步輸出的第一行）或結果為 `written_not_committed`（通知「名單已寫入但未 commit」）只另外跳通知、不影響結束碼，`nba update` 照跑（沿用上一份 `rosters.csv`）；同步的完整輸出也寫在同一份 log。自動 commit 會落在目前 checkout 的分支，請在 13:30 前讓 repo 停在 `main`（不要在 rebase／merge 途中）。13:30 配合 Yahoo「Daily – Tomorrow」約 15:00 的截止時間，跑完後還有時間看建議、排陣容。
+`scripts/daily_update.sh` 每天台灣時間 14:30 依序執行 `nba sync-rosters`（從 Yahoo 同步名單）與 `nba update`：先確認 `db` 容器在跑，輸出寫到 `logs/nba-update-YYYY-MM-DD.log`（保留 30 天）；`nba update` 結束碼非 0（含 Docker 沒開、`partial`）時跳 macOS 通知，script 的結束碼也只看 `nba update`；名單同步失敗（通知內容為同步輸出的第一行）或結果為 `written_not_committed`（通知「名單已寫入但未 commit」）只另外跳通知、不影響結束碼，`nba update` 照跑（沿用上一份 `rosters.csv`）；`sync-rosters` 的比分行出現 `比分抓取失敗：` 時另跳一則通知（內容為該失敗訊息），同樣不影響結束碼、不擋 `nba update`；同步的完整輸出也寫在同一份 log。自動 commit 會落在目前 checkout 的分支，請在 14:30 前讓 repo 停在 `main`（不要在 rebase／merge 途中）。14:30 配合 Yahoo「Daily – Tomorrow」約 15:00 的截止時間，跑完後還有時間看建議、排陣容。
 
 安裝（一次）：
 
@@ -40,7 +40,7 @@ PostgreSQL 對外 port 為 `55432`（只綁 127.0.0.1），連線資訊在 `.env
 2. `crontab -e`，加入一行：
 
    ```
-   30 13 * * * /Users/admin/Desktop/workRepo2/nba-fantasy-analysis/scripts/daily_update.sh
+   30 14 * * * /Users/admin/Desktop/workRepo2/nba-fantasy-analysis/scripts/daily_update.sh
    ```
 
 - 手動執行：`scripts/daily_update.sh`（效果同排程，會寫 log）。

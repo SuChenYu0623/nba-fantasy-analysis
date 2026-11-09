@@ -1,6 +1,7 @@
 #!/bin/bash
 # 每日排程（crontab）：確認資料庫在跑 → nba sync-rosters → nba update → 寫 log、刪 30 天前的 log；失敗時跳 macOS 通知。
 # 名單同步失敗（或已寫入但未 commit）只通知、不擋 nba update（沿用上一份 rosters.csv）；結束碼只看 nba update（Docker 沒開時為 1）。
+# sync-rosters 的第二行輸出是 Yahoo 對戰比分的結果；內含「比分抓取失敗：」時另發一則通知（同樣不影響結束碼）。
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -36,6 +37,11 @@ notify() {
     elif [ "$sync_first" = "written_not_committed" ]; then
       notify "名單已寫入但未 commit：staging 有其他檔案，請手動處理"
     fi
+    # 輸出為「比分：比分抓取失敗：原因」，通知只留可讀的失敗訊息
+    score_fail=$(printf '%s\n' "$sync_out" | grep -m1 '比分抓取失敗：' || true)
+    if [ -n "$score_fail" ]; then
+      notify "${score_fail#比分：}"
+    fi
     echo "=== $(date '+%F %T') nba update ==="
     venv/bin/nba update
     code=$?
@@ -46,6 +52,6 @@ notify() {
 find "$LOG_DIR" -name 'nba-update-*.log' -mtime +"$KEEP_DAYS" -delete
 
 if [ "${code:-1}" -ne 0 ]; then
-  notify "nba update 結束碼 $code，請看 logs/$(basename "$LOG")"
+  notify "nba update 結束碼 ${code}，請看 logs/$(basename "$LOG")"
 fi
 exit "${code:-1}"
