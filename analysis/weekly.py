@@ -1,11 +1,13 @@
 """每週對戰與先發安排（子專案 D，spec docs/superpowers/specs/2026-10-04-weekly-matchup-design.md §4；
 目標函數依 docs/superpowers/specs/2026-10-04-matchup-win-probability-design.md §3）。
 以本週勝率 W（贏下本週對戰的機率）為目標、W 相同時取預期勝類數 E 較高者：已發生日用實際數據，未發生日用每場預測；
-W 的各類勝率用放寬後的 k_W（amendment spec §3.1a），各類勝率、E 與分組仍用 k*；12 隊各以自己為我方算一次。"""
+W 的各類勝率用放寬後的 k_W（amendment spec §3.1a），各類勝率、E 與分組仍用 k*；12 隊各以自己為我方算一次。
+我隊這場的已發生部分改用 Yahoo 週累計比分、as_of 當天未鎖定就給建議、我隊可建議坐板凳
+（docs/superpowers/specs/2026-11-09-yahoo-matchup-score-design.md §4、§5.4）。"""
 import json
 import math
-from dataclasses import dataclass
-from datetime import date, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
@@ -14,11 +16,12 @@ import pandas as pd
 
 from analysis import data as wh
 from analysis.backtest_moves import outcomes
-from analysis.calendar import LeagueWeek, load_matchups, load_weeks, opponents, target_week
+from analysis.calendar import LeagueWeek, load_matchups, load_weeks, open_from, opponents, target_week
 from analysis.categories import CATEGORIES, NEGATIVE, PCT, STAT_COLUMNS
+from analysis.inseason import ET
 from analysis.inseason_adjustments import active_adjustments, load_inseason_adjustments, merge_injuries
 from analysis.league import League, load_league, write_roster
-from analysis.lineup import BENCH, SLOTS, by_value, eligible, trim
+from analysis.lineup import BENCH, SLOTS, bench, by_value, eligible, trim
 from analysis.matchup import WEEK_DECIMALS, week_scale, week_win_prob, win_probs
 from analysis.moves import NoProjectionError, load_moves_params, load_projection, rosters_dirty
 from analysis.projection import TRAIN_SEASONS
@@ -34,12 +37,18 @@ WEEKLY_ADDS = 5
 SUMMARY_STREAMS = 5
 GROUPS = ("領先", "拉鋸", "落後")
 LEADING, TRAILING = 0.55, 0.45   # 勝率 > LEADING 為領先、< TRAILING 為落後，其餘（含兩端）為拉鋸
+BENCH_MIN_GAIN = 0.01            # 坐板凳讓本週勝率至少提高這麼多才建議（yahoo score spec §4.7）
 
 
 @dataclass(frozen=True)
 class WeekInputs:
     days: list[date]
     as_of: date
+    open_from: date                             # 還能調整陣容的第一天：as_of（未鎖定）或 as_of + 1
+    my_team: str                                # 只有這隊做坐板凳搜尋；空字串表示都不做
+    scores: dict[str, np.ndarray]               # 隊 → Yahoo 週累計比分（STAT_COLUMNS），取代 as_of 之前的實際數據
+    unavailable: dict[str, str]                 # 隊 → 不出建議的原因（需要比分卻找不到）
+    locked_slots: dict[str, dict[str, str]]     # 隊 → as_of 當天 Yahoo 上的格位；只在 as_of 已鎖定且名單頁日期 ＝ as_of 時有
     teams: dict[str, list[str]]                 # 每隊非 IL 球員，名單順序
     opponents: dict[str, str]                   # 對手未定的隊不在內
     per_game: dict[str, np.ndarray]             # 每場預測（STAT_COLUMNS）；沒有預測的球員不在內
@@ -60,9 +69,9 @@ class WeekInputs:
 
 
 class Totals(NamedTuple):
-    actual: np.ndarray   # 已發生的先發實際總量（STAT_COLUMNS）
+    actual: np.ndarray   # 已發生的先發實際總量（STAT_COLUMNS）；有 Yahoo 比分的隊為比分 ＋ as_of 起的實際數據
     future: np.ndarray   # 未發生的先發預測總量
-    played: int          # 已發生的先發場次
+    played: int          # 已發生的先發場次（依推算陣容計數，只供顯示）
     remaining: int       # 未發生的先發場次（n）
 
 
@@ -71,7 +80,7 @@ class TeamWeek:
     team: str
     opponent: str | None
     lineup: dict[date, dict[str, str]]   # 每天列在陣容表的球員 → 格子或 BN
-    recommended: bool                    # as_of 之後的陣容是否為 §4.3 的建議（有對手的隊為 True）
+    recommended: bool                    # open_from 起的陣容是否為 §4.3 的建議（有對手且不是 unavailable 的隊為 True）
     actual: np.ndarray                   # 已發生的先發實際總量
     projected: np.ndarray                # 本週預估總量（實際＋未發生的先發預測）
     played: int
@@ -80,6 +89,9 @@ class TeamWeek:
     win_prob_week: float | None          # 本週勝率 W；對手未定為 None
     expected_wins: float | None
     streams: pd.DataFrame                # STREAM_COLUMNS
+    bench_gain: dict[date, dict[str, float]] = field(default_factory=dict)  # 建議坐板凳的日子 → 球員 → 當天本週勝率增量
+    unavailable_reason: str | None = None   # 不出建議的原因；此時 W、各類勝率、E 為 None，streams 為空
+    score_run_id: int | None = None         # 用到的 Yahoo 比分（raw.ingest_run.id）
 
 
 def linear(totals, pct: dict[str, float]) -> np.ndarray:
@@ -120,11 +132,14 @@ def remaining_fraction(days: list[date], as_of: date, started: bool) -> float:
 def build_inputs(week: LeagueWeek, as_of: date, league: League, opponents: dict[str, str], proj: pd.DataFrame,
                  values: pd.DataFrame, players: pd.DataFrame, schedule: pd.DataFrame, games: pd.DataFrame,
                  adjustments: pd.DataFrame, tau2: np.ndarray, week_spread: float,
-                 played: set[str] | None = None) -> WeekInputs:
+                 played: set[str] | None = None, *, open_from: date | None = None, my_team: str = "",
+                 scores: dict[str, np.ndarray] | None = None, unavailable: dict[str, str] | None = None,
+                 locked_slots: dict[str, dict[str, str]] | None = None) -> WeekInputs:
     """整理一週的計算輸入（spec §3.3、§4.1）。schedule 為 mart.fct_team_game（含未開打），games 為 fct_player_game 逐場，
     adjustments 為 active_adjustments 的結果，tau2 為 k_D × τ²_game；week_spread 為放寬係數 a，
     week_tau2 ＝ tau2 × (1 + a × f²)，f 見 remaining_fraction（as_of 當天有上場或 DNP 紀錄即視為已發生）。
-    played 非空時自由球員只留本季有上場者（injury automation spec §5.2）。"""
+    played 非空時自由球員只留本季有上場者（injury automation spec §5.2）。
+    open_from 省略時為 as_of + 1；其餘關鍵字參數見 WeekInputs，省略時不用比分、不做坐板凳搜尋。"""
     p = proj.set_index("player_id")
     stats = p.rename(columns={"dd_rate": "dd"})[list(STAT_COLUMNS)].astype(float)
     teams = league.active()
@@ -153,6 +168,11 @@ def build_inputs(week: LeagueWeek, as_of: date, league: League, opponents: dict[
     return WeekInputs(
         days=week.days,
         as_of=as_of,
+        open_from=as_of + timedelta(days=1) if open_from is None else open_from,
+        my_team=my_team,
+        scores=scores or {},
+        unavailable=unavailable or {},
+        locked_slots=locked_slots or {},
         teams=teams,
         opponents=opponents,
         per_game=dict(zip(stats.index, stats.to_numpy())),
@@ -171,16 +191,16 @@ def build_inputs(week: LeagueWeek, as_of: date, league: League, opponents: dict[
 
 def load_inputs(conn, season: int, week: LeagueWeek, as_of: date, league: League, opponents: dict[str, str],
                 proj: pd.DataFrame, values: pd.DataFrame, adjustments: pd.DataFrame, variance_scale: float,
-                week_spread: float) -> WeekInputs:
+                week_spread: float, **kw) -> WeekInputs:
     """從資料庫讀球員、賽程、逐場數據與本季上場名單，組成 WeekInputs；weekly.run 與換人試算（swap spec §5.2）共用。
-    τ² 為 variance_scale × 前 TRAIN_SEASONS 季的 game_variance。"""
+    τ² 為 variance_scale × 前 TRAIN_SEASONS 季的 game_variance；kw 為 build_inputs 的關鍵字參數（open_from、比分等）。"""
     players = wh.load_players(conn)
     player_weeks = wh.load_player_weeks(conn)
     window = player_weeks[(player_weeks["season"] >= season - TRAIN_SEASONS) & (player_weeks["season"] < season)]
     schedule = wh.load_schedule(conn)
     return build_inputs(week, as_of, league, opponents, proj, values, players, schedule[schedule["season"] == season],
                         wh.load_games(conn), adjustments, variance_scale * game_variance(window), week_spread,
-                        wh.load_played(conn, season, as_of))
+                        wh.load_played(conn, season, as_of), **kw)
 
 
 def _candidates(inp: WeekInputs, ids: list[str], day: date) -> list[str]:
@@ -193,14 +213,18 @@ def _candidates(inp: WeekInputs, ids: list[str], day: date) -> list[str]:
     return [p for p in ids if p in done or (p in inp.scheduled.get(day, ()) and p not in sat and inp.available(p, day))]
 
 
-def _totals(inp: WeekInputs, plan: dict[date, dict[str, str]]) -> Totals:
-    actual, future = np.zeros(len(STAT_COLUMNS)), np.zeros(len(STAT_COLUMNS))
+def _totals(inp: WeekInputs, plan: dict[date, dict[str, str]], team: str | None = None) -> Totals:
+    """plan 的先發總量。team 有 Yahoo 比分時，as_of 之前的實際數據改用比分（那些日子只用來數 played）。"""
+    score = inp.scores.get(team) if team is not None else None
+    actual = np.zeros(len(STAT_COLUMNS)) if score is None else np.array(score, dtype=float)
+    future = np.zeros(len(STAT_COLUMNS))
     played = remaining = 0
     for day, slots in plan.items():
         done = inp.actual.get(day, {})
         for p in slots:
             if p in done:
-                actual += done[p]
+                if score is None or day >= inp.as_of:
+                    actual += done[p]
                 played += 1
             else:
                 future += inp.per_game.get(p, _ZERO)
@@ -227,40 +251,50 @@ def objective(inp: WeekInputs, a: Totals, b: Totals) -> tuple[float, float]:
     return float(week_win_prob(_probs(inp, a, b, inp.week_tau2))), float(category_probs(inp, a, b).sum())
 
 
-def recommend(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], theirs: Totals) -> dict[date, dict[str, str]]:
-    """我方建議（amendment spec §3.2）：as_of 之後由早到晚逐日一次，候選人超過可上場上限時以 trim 反覆移除
-    「移除後 W 最高（W 相同時 E 較高）」的球員。"""
-    plan = dict(plan)
+def recommend(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], theirs: Totals,
+              team: str) -> tuple[dict[date, dict[str, str]], dict[date, dict[str, float]]]:
+    """我方建議（amendment spec §3.2）：open_from 起由早到晚逐日一次，候選人超過可上場上限時以 trim 反覆移除
+    「移除後 W 最高（W 相同時 E 較高）」的球員。team 是我隊時再以 bench 試著讓人坐板凳，
+    W 至少提高 BENCH_MIN_GAIN 才採用（yahoo score spec §4.7、§4.8）。回傳（陣容, 坐板凳的日子 → 被建議坐板凳的球員 → 當天 W 增量）。"""
+    plan, gains = dict(plan), {}
     for day in inp.days:
-        if day <= inp.as_of:
+        if day < inp.open_from:
             continue
 
         def score(starters: list[str]) -> tuple[float, float]:
             trial = plan | {day: dict.fromkeys(starters, "")}
-            return objective(inp, _totals(inp, trial), theirs)
+            return objective(inp, _totals(inp, trial, team), theirs)
 
-        plan[day] = trim(_candidates(inp, ids, day), inp.eligibility, score)
-    return plan
+        slots = trim(_candidates(inp, ids, day), inp.eligibility, score)
+        if team == inp.my_team:
+            full = slots
+            slots, gain = bench(full, inp.eligibility, score, BENCH_MIN_GAIN)
+            if gain > 0:
+                gains[day] = {p: gain for p in full if p not in slots}
+        plan[day] = slots
+    return plan, gains
 
 
 def _no_streams() -> pd.DataFrame:
     return pd.DataFrame(columns=STREAM_COLUMNS)
 
 
-def streams(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], theirs: Totals) -> pd.DataFrame:
+def streams(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], theirs: Totals,
+            team: str | None = None) -> pd.DataFrame:
     """Streaming（amendment spec §3.2）。plan 為我方依價值排的陣容；新簽球員從 as_of + 1 起才上場，剩餘場次為 0 的自由球員不列。
     ΔW(f) ＝ W(簽 f 丟 p*) − B；p* 為使簽 f 後 W 最大（W 相同時 E 較高）的可丟球員，B ＝ max(W 不動, max_p W(只丟 p))
     （只丟人就能得到的改善不算在 f 頭上）。比較都用 objective：W 優先（用 k_W）、W 相同時比 E（用 k*）。
     第 1 步：f 的剩餘場次全部先發、p 的剩餘先發全部移除，依簽 f 後的最佳 (W, E) 取前 STREAM_SHORTLIST 名自由球員（基準相同，不影響排序）；
     第 2 步：這些人 × 每位可丟球員，受影響的日子依價值重排後重算；只丟 p 同樣依價值重排，每位 p 算一次。
-    只列 ΔW ≥ STREAM_MIN_DELTA 的前 STREAM_TOP 名，依 ΔW 由大到小；改善／變差最多的類別為各類勝率（k*）相對於達成 B 的那個陣容的變化。"""
+    只列 ΔW ≥ STREAM_MIN_DELTA 的前 STREAM_TOP 名，依 ΔW 由大到小；改善／變差最多的類別為各類勝率（k*）相對於達成 B 的那個陣容的變化。
+    不做坐板凳搜尋（yahoo score spec §4.9）；team 只用來讓總量套用該隊的 Yahoo 比分。"""
     future = [d for d in inp.days if d > inp.as_of]
     open_days = {f: [d for d in future if f in inp.scheduled.get(d, ()) and inp.available(f, d)]
                  for f in inp.free_agents if f in inp.per_game}
     fa = [f for f, days in open_days.items() if days]
     if not fa or not ids:
         return _no_streams()
-    base = _totals(inp, plan)
+    base = _totals(inp, plan, team)
     add_games = np.array([len(open_days[f]) for f in fa], dtype=float)
     drop_games = np.array([sum(p in plan[d] for d in future) for p in ids], dtype=float)
     add = np.array([inp.per_game[f] for f in fa]) * add_games[:, None]
@@ -276,7 +310,7 @@ def streams(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]], t
         trial = dict(plan)
         for d in days:
             trial[d] = by_value(_candidates(inp, roster, d), inp.rank, inp.eligibility)
-        return _totals(inp, trial)
+        return _totals(inp, trial, team)
 
     without = [base] + [relined([q for q in ids if q != p], [d for d in future if p in plan[d]]) for p in ids]
     baseline = max(without, key=lambda t: objective(inp, t, theirs))
@@ -308,26 +342,35 @@ def _listing(inp: WeekInputs, ids: list[str], plan: dict[date, dict[str, str]]) 
 
 def team_week(inp: WeekInputs, team: str, base: dict[str, dict[date, dict[str, str]]],
               valued: dict[str, Totals]) -> TeamWeek:
-    """一隊的本週結果：對手依價值排；我方 as_of 之後依 §4.3 建議；對手未定時只依價值排（spec §4.6）。"""
-    ids, opponent = inp.teams[team], inp.opponents.get(team)
-    if opponent is None:
+    """一隊的本週結果：對手依 base 排；我方 open_from 起依 §4.3 建議；對手未定或 unavailable 時只依 base 排、
+    不出勝率與 streaming（spec §4.6；yahoo score spec §4.6）。"""
+    ids, opponent, reason = inp.teams[team], inp.opponents.get(team), inp.unavailable.get(team)
+    if opponent is None or reason is not None:
         t = valued[team]
-        return TeamWeek(team, None, _listing(inp, ids, base[team]), False, t.actual, t.actual + t.future,
-                        t.played, t.remaining, None, None, None, _no_streams())
+        return TeamWeek(team, opponent, _listing(inp, ids, base[team]), False, t.actual, t.actual + t.future,
+                        t.played, t.remaining, None, None, None, _no_streams(), unavailable_reason=reason)
     theirs = valued[opponent]
-    plan = recommend(inp, ids, base[team], theirs)
-    mine = _totals(inp, plan)
+    plan, gains = recommend(inp, ids, base[team], theirs, team)
+    mine = _totals(inp, plan, team)
     probs = category_probs(inp, mine, theirs)
     w, e = objective(inp, mine, theirs)
     return TeamWeek(team, opponent, _listing(inp, ids, plan), True, mine.actual, mine.actual + mine.future,
-                    mine.played, mine.remaining, probs, w, e, streams(inp, ids, base[team], theirs))
+                    mine.played, mine.remaining, probs, w, e, streams(inp, ids, base[team], theirs, team), gains)
+
+
+def _base_day(inp: WeekInputs, team: str, ids: list[str], day: date) -> dict[str, str]:
+    """一隊某天的基準陣容：依價值排；as_of 已鎖定且有 Yahoo 格位時，as_of 當天改用格位（格位不是 BN 的人先發；
+    ids 已不含 IL）。"""
+    locked = inp.locked_slots.get(team)
+    if day == inp.as_of < inp.open_from and locked is not None:
+        return {p: locked[p] for p in _candidates(inp, ids, day) if locked.get(p, BENCH) != BENCH}
+    return by_value(_candidates(inp, ids, day), inp.rank, inp.eligibility)
 
 
 def compute(inp: WeekInputs) -> list[TeamWeek]:
     """12 隊各以自己為我方算一次（spec §1），依 inp.teams 的順序。"""
-    base = {team: {day: by_value(_candidates(inp, ids, day), inp.rank, inp.eligibility) for day in inp.days}
-            for team, ids in inp.teams.items()}
-    valued = {team: _totals(inp, plan) for team, plan in base.items()}
+    base = {team: {day: _base_day(inp, team, ids, day) for day in inp.days} for team, ids in inp.teams.items()}
+    valued = {team: _totals(inp, plan, team) for team, plan in base.items()}
     return [team_week(inp, team, base, valued) for team in inp.teams]
 
 
@@ -345,6 +388,7 @@ class Matchup:
     method: str
     projection_as_of: date | None               # 季中快照日；A 季前預測為 None
     out_until: dict[str, date]
+    open_from: date                             # 還能調整陣容的第一天（建議從這天起）
 
     def team(self, name: str) -> TeamWeek:
         return next(t for t in self.teams if t.team == name)
@@ -368,15 +412,16 @@ def _text(v) -> str | None:
 
 
 def write_matchup(conn, m: Matchup) -> int:
-    """新增一組 matchup_* 紀錄（spec §5.1、amendment spec §3.3）：12 隊在單一 transaction、不刪舊資料。回傳 run_id。"""
+    """新增一組 matchup_* 紀錄（spec §5.1、amendment spec §3.3）：12 隊在單一 transaction、不刪舊資料。回傳 run_id。
+    陣容列的 recommended 為「隊伍有建議且當天 ≥ open_from」，bench_gain 只寫在被建議坐板凳的列。"""
     w = m.week
     with conn.transaction():
         run_id = conn.execute(
             "INSERT INTO projection.matchup_run (season, week, week_start, week_end, as_of, source, my_team, "
-            "variance_scale, rosters_dirty, week_spread, method, projection_as_of) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            "variance_scale, rosters_dirty, week_spread, method, projection_as_of, open_from) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
             (w.season, w.week, w.start, w.end, m.as_of, m.source, m.my_team, float(m.variance_scale), m.rosters_dirty,
-             float(m.week_spread), m.method, m.projection_as_of),
+             float(m.week_spread), m.method, m.projection_as_of, m.open_from),
         ).fetchone()[0]
         with conn.cursor() as cur:
             cur.executemany(
@@ -385,9 +430,10 @@ def write_matchup(conn, m: Matchup) -> int:
             )
             cur.executemany(
                 "INSERT INTO projection.matchup_team (run_id, team, opponent, win_prob_week, expected_wins, games_played, "
-                "games_remaining) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                "games_remaining, score_run_id, unavailable_reason) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 [(run_id, t.team, t.opponent, None if t.win_prob_week is None else float(t.win_prob_week),
-                  None if t.expected_wins is None else float(t.expected_wins), t.played, t.remaining) for t in m.teams],
+                  None if t.expected_wins is None else float(t.expected_wins), t.played, t.remaining, t.score_run_id,
+                  t.unavailable_reason) for t in m.teams],
             )
             cur.executemany(
                 "INSERT INTO projection.matchup_category (run_id, team, category, actual, projected, win_prob) "
@@ -397,9 +443,10 @@ def write_matchup(conn, m: Matchup) -> int:
                  for i, (cat, actual, projected) in enumerate(zip(CATEGORIES, display(t.actual), display(t.projected)))],
             )
             cur.executemany(
-                "INSERT INTO projection.matchup_lineup (run_id, team, game_date, player_id, slot, recommended) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                [(run_id, t.team, day, pid, slot, t.recommended and day > m.as_of)
+                "INSERT INTO projection.matchup_lineup (run_id, team, game_date, player_id, slot, recommended, bench_gain) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                [(run_id, t.team, day, pid, slot, t.recommended and day >= m.open_from,
+                  t.bench_gain.get(day, {}).get(pid))
                  for t in m.teams for day, slots in t.lineup.items() for pid, slot in slots.items()],
             )
             cur.executemany(
@@ -427,8 +474,9 @@ def _fmt(cat: str, value: float | None) -> str:
 
 
 def render_summary(m: Matchup, names: pd.Series) -> str:
-    """終端機摘要（spec §5.2、amendment spec §3.5）：我隊的對手、本週勝率與三組計數、11 類勝率與分組、明天先發、
-    streaming 前 SUMMARY_STREAMS 名（本週勝率變化，以百分點顯示）。"""
+    """終端機摘要（spec §5.2、amendment spec §3.5）：我隊的對手、本週勝率與三組計數、11 類勝率與分組、
+    第一個可調整日（open_from）的先發與建議坐板凳、streaming 前 SUMMARY_STREAMS 名（本週勝率變化，以百分點顯示）。
+    我隊 unavailable 時只印不出建議的原因。"""
     t, w = m.team(m.my_team), m.week
 
     def name(pid: str) -> str:
@@ -438,6 +486,9 @@ def render_summary(m: Matchup, names: pd.Series) -> str:
              f"資料來源：{m.source}；k = {m.variance_scale}；as_of {m.as_of}"]
     if m.rosters_dirty:
         lines.append("⚠️ league/rosters.csv 有未 commit 的修改")
+    if t.unavailable_reason is not None:
+        lines.append(f"{t.team} 今日無建議：{t.unavailable_reason}")
+        return "\n".join(lines)
     if t.opponent is None:
         lines.append(f"{t.team}：季後賽對手未定（只依價值排先發）")
     else:
@@ -447,12 +498,16 @@ def render_summary(m: Matchup, names: pd.Series) -> str:
                   "", "類別      目前      預估   勝率  分組"]
         lines += [f"{c:<7} {_fmt(c, a):>8} {_fmt(c, p):>8} {prob:6.2f}  {group(prob)}"
                   for c, a, p, prob in zip(CATEGORIES, display(t.actual), display(t.projected), t.win_probs)]
-    tomorrow = next((d for d in w.days if d > m.as_of), None)
-    if tomorrow is not None:
-        slots = t.lineup[tomorrow]
+    first = next((d for d in w.days if d >= m.open_from), None)
+    if first is not None:
+        slots = t.lineup[first]
         starters = sorted(((s, p) for p, s in slots.items() if s != BENCH), key=lambda sp: SLOTS.index(sp[0]))
-        lines += ["", f"{tomorrow} 先發：" + ("、".join(f"{s} {name(p)}" for s, p in starters) or "（無）"),
-                  f"{tomorrow} 板凳：" + ("、".join(name(p) for p, s in slots.items() if s == BENCH) or "（無）")]
+        lines += ["", f"{first} 先發：" + ("、".join(f"{s} {name(p)}" for s, p in starters) or "（無）"),
+                  f"{first} 板凳：" + ("、".join(name(p) for p, s in slots.items() if s == BENCH) or "（無）")]
+        benched = t.bench_gain.get(first)
+        if benched:
+            lines.append(f"{first} 建議坐板凳：" + "、".join(name(p) for p in benched)
+                         + f"（本週勝率 {next(iter(benched.values())) * 100:+.1f}%）")
     if t.opponent is not None:
         lines += ["", f"Streaming（每週簽約上限 {WEEKLY_ADDS} 次）："]
         lines += [f"  {i}. 簽 {name(r.add)}（剩 {r.add_games} 場）丟 {name(r.drop)}：本週勝率 {r.delta * 100:+.1f}%，"
@@ -483,10 +538,13 @@ def load_week_spread(path: Path) -> float | None:
     return spread
 
 
-def run(conn, season: int, as_of: date, params_path: Path, rosters_path: Path, league_path: Path, weeks_path: Path,
-        schedule_path: Path, adjustments_path: Path) -> RunResult:
+def run(conn, season: int, as_of: date, now: datetime, params_path: Path, rosters_path: Path, league_path: Path,
+        weeks_path: Path, schedule_path: Path, adjustments_path: Path) -> RunResult:
     """算 12 隊本週的對戰、先發與 streaming，新增一組 projection.matchup_*（spec §5）；`nba-analysis matchup` 與
     `nba update` 共用。名單整表覆寫到 league.roster，與結果在同一個 transaction 寫入。
+    now（帶時區）決定 as_of 當天是否已鎖定：目標週為包含 open_from 的那一週。我隊有對手且週起始日早於 as_of 時，
+    我隊這場（兩隊）改用涵蓋到 as_of − 1 的 Yahoo 比分；找不到就兩隊都不出建議，原因取今天（美東）最新一次比分抓取的錯誤。
+    as_of 已鎖定且名單頁日期 ＝ as_of 時，各隊 as_of 當天用名單檔的格位。
     週曆、賽程、名單檔、league.json、params.json 的 matchup 區塊（含 week_spread）或該季預測不存在，或已過最後一週時回傳略過原因；
     其他問題直接拋出。"""
     for path in (weeks_path, schedule_path, rosters_path, league_path):
@@ -501,9 +559,10 @@ def run(conn, season: int, as_of: date, params_path: Path, rosters_path: Path, l
     weeks = load_weeks(weeks_path)
     if not (weeks["season"] == season).any():
         return RunResult(False, f"skipped: {weeks_path.name} has no season {season}")
-    week = target_week(weeks, season, as_of)
+    first = open_from(now, as_of)
+    week = target_week(weeks, season, first - timedelta(days=1))
     if week is None:
-        return RunResult(False, f"skipped: {as_of + timedelta(days=1)} is after the last week of season {season}")
+        return RunResult(False, f"skipped: {first} is after the last week of season {season}")
     players = wh.load_players(conn)
     known = set(players["player_id"])
     league = load_league(rosters_path, league_path, known)
@@ -514,15 +573,35 @@ def run(conn, season: int, as_of: date, params_path: Path, rosters_path: Path, l
         return RunResult(False, f"skipped: {exc}")
     manual = active_adjustments(load_inseason_adjustments(adjustments_path, known), season, as_of)
     adjustments = merge_injuries(manual, wh.load_injuries(conn, as_of), known)
-    inp = load_inputs(conn, season, week, as_of, league, opponents(matchups, season, week.week), proj, values,
-                      adjustments, variance_scale, week_spread)
+    pairs = opponents(matchups, season, week.week)
+    mine_vs = [league.my_team, pairs[league.my_team]] if league.my_team in pairs else []
+    scores, unavailable, score_run_id = {}, {}, None
+    if mine_vs and week.start < as_of:
+        found = wh.load_matchup_score(conn, season, week.week, as_of - timedelta(days=1))
+        if found is not None and set(mine_vs) <= set(found[1]):
+            score_run_id, scores = found[0], {t: found[1][t] for t in mine_vs}
+        else:
+            reason = (wh.load_score_failure(conn, datetime.combine(as_of, time(0), ET))
+                      or f"找不到涵蓋到 {as_of - timedelta(days=1)} 的 Yahoo 比分")
+            unavailable = dict.fromkeys(mine_vs, reason)
+    locked_slots = {}
+    if first > as_of and wh.load_roster_date(conn) == as_of:
+        locked_slots = {team: dict(zip(g["player_id"], g["slot"])) for team, g in league.rosters.groupby("team")}
+    inp = load_inputs(conn, season, week, as_of, league, pairs, proj, values, adjustments, variance_scale, week_spread,
+                      open_from=first, my_team=league.my_team, scores=scores, unavailable=unavailable,
+                      locked_slots=locked_slots)
+    teams = [replace(t, score_run_id=score_run_id) if t.team in scores else t for t in compute(inp)]
     m = Matchup(week, as_of, source, league.my_team, variance_scale, rosters_dirty(rosters_path, league_path),
-                compute(inp), week_spread, method, projection_as_of, inp.out_until)
+                teams, week_spread, method, projection_as_of, inp.out_until, first)
     with conn.transaction():
         write_roster(conn, league)
         write_matchup(conn, m)
     mine = m.team(league.my_team)
-    tail = (f"{mine.team} vs {mine.opponent} W = {mine.win_prob_week:.0%}" if mine.opponent
-            else f"{mine.team} has no opponent")
+    if mine.unavailable_reason is not None:
+        tail = f"{mine.team} vs {mine.opponent}: no advice ({mine.unavailable_reason})"
+    elif mine.opponent:
+        tail = f"{mine.team} vs {mine.opponent} W = {mine.win_prob_week:.0%}"
+    else:
+        tail = f"{mine.team} has no opponent"
     return RunResult(True, f"wrote matchup for season {season} week {week.week} ({week.start} – {week.end}) "
                            f"from {source}: {tail}", m)

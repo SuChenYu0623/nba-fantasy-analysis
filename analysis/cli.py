@@ -1,5 +1,5 @@
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import typer
@@ -245,8 +245,8 @@ def matchup_cmd(season: int = typer.Option(..., help="目標季（結束年份�
     """本週對戰：12 隊的類別勝率、每日先發與 streaming 新增一組到 projection.matchup_*、覆寫 league.roster，並印出我隊摘要。"""
     with connect() as conn:
         try:
-            result = weekly.run(conn, season, today_et(), PARAMS_PATH, ROSTERS_PATH, LEAGUE_PATH, WEEKS_PATH,
-                                SCHEDULE_PATH, INSEASON_ADJUSTMENTS_PATH)
+            result = weekly.run(conn, season, today_et(), datetime.now(timezone.utc), PARAMS_PATH, ROSTERS_PATH,
+                                LEAGUE_PATH, WEEKS_PATH, SCHEDULE_PATH, INSEASON_ADJUSTMENTS_PATH)
         except (FileNotFoundError, ValueError) as exc:
             _fail(str(exc))
         if not result.written:

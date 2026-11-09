@@ -1,14 +1,16 @@
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from analysis import weekly
-from analysis.calendar import CalendarError
-from analysis.categories import CATEGORIES
+from analysis.calendar import CalendarError, LeagueWeek
+from analysis.categories import CATEGORIES, STAT_COLUMNS
+from analysis.league import load_league
 from analysis.projection import PROJECTION_COLUMNS
 from analysis.store import write_projection, write_values
 from analysis.valuation import VALUE_COLUMNS
@@ -26,6 +28,8 @@ SCHEDULE = "season,week,team_a,team_b\n" + "".join(f"2027,1,{TEAMS[2 * i]},{TEAM
 PARAMS = {"valuation": {"method": "g"}, "matchup": {"variance_scale": 2.0, "week_spread": 1.0}}
 AS_OF = WEEK1[2]  # 第 1 週週三
 SOURCE = "A 季前預測（2027 季）"
+ET = ZoneInfo("America/New_York")
+TAIPEI = ZoneInfo("Asia/Taipei")
 
 
 def proj_rows(ids) -> pd.DataFrame:
@@ -78,13 +82,44 @@ def env(conn, tmp_path, monkeypatch):
     paths["schedule.csv"].write_text(SCHEDULE)
     write_projection(conn, 2027, proj_rows(IDS), "h")
     write_values(conn, 2027, values(IDS), "h")
+    add_score(conn)
     return conn, paths
 
 
-def run(env, as_of=AS_OF, season=2027):
+def add_score(conn, coverage_through=AS_OF - timedelta(days=1), pts=(60.0, 0.0)) -> int:
+    """模擬一次成功的 sync-matchup-score：T00 vs T01 的週累計比分。預設值與 ESPN 逐場推算相同（p00 前兩天各 30 分）。"""
+    run_id = conn.execute("INSERT INTO raw.ingest_run (command, status) VALUES ('sync-matchup-score', 'success') "
+                          "RETURNING id").fetchone()[0]
+    for team, value in zip(("T00", "T01"), pts):
+        row = dict.fromkeys(STAT_COLUMNS, 0.0) | {"pts": value}
+        conn.execute("INSERT INTO raw.yahoo_matchup_score (run_id, season, week, team, coverage_through, "
+                     + ", ".join(STAT_COLUMNS) + ") VALUES (%s, 2027, 1, %s, %s, "
+                     + ", ".join(["%s"] * len(STAT_COLUMNS)) + ")",
+                     (run_id, team, coverage_through, *row.values()))
+    return run_id
+
+
+def fail_score(conn, error: str, started_at: datetime) -> None:
+    conn.execute("INSERT INTO raw.ingest_run (command, status, started_at, errors) "
+                 "VALUES ('sync-matchup-score', 'failed', %s, %s)",
+                 (started_at, json.dumps([{"table": "yahoo_matchup_score", "key": None, "url": None, "error": error}])))
+
+
+def clear_scores(conn) -> None:
+    conn.execute("TRUNCATE raw.yahoo_matchup_score, raw.ingest_run")
+
+
+def run(env, as_of=AS_OF, season=2027, now=None):
+    """now 預設為 as_of 美東中午：as_of 當天已鎖定，建議從隔天起（與加入鎖定時間前的行為相同）。"""
     conn, p = env
-    return weekly.run(conn, season, as_of, p["params.json"], p["rosters.csv"], p["league.json"], p["weeks.csv"],
+    now = now or datetime.combine(as_of, time(12), ET)
+    return weekly.run(conn, season, as_of, now, p["params.json"], p["rosters.csv"], p["league.json"], p["weeks.csv"],
                       p["schedule.csv"], p["inseason_adjustments.csv"])
+
+
+def team_rows(conn) -> dict[str, tuple]:
+    return {r[0]: r[1:] for r in conn.execute(
+        "SELECT team, win_prob_week, score_run_id, unavailable_reason FROM projection.matchup_team")}
 
 
 def test_run_writes_all_teams(env):
@@ -227,4 +262,118 @@ def test_render_summary_counts_groups_and_shows_points():
     text = weekly.render_summary(m, pd.Series({"a1": "Alpha", "f1": "Free"}))
     assert "A vs B：本週勝率 75%（領先 11 · 拉鋸 0 · 落後 0）" in text
     assert "1. 簽 Free（剩 3 場）丟 a2：本週勝率 +40.0%，改善 pts，變差 —" in text
+    assert "2026-11-03 先發：Util Alpha" in text  # 從 open_from 那天起
+    assert "2026-11-03 建議坐板凳：a2（本週勝率 +2.0%）" in text
     assert "穩贏" not in text and "ΔE" not in text
+
+
+def test_run_targets_week_of_open_day(env):
+    conn, _ = env
+    sunday = WEEK1[6]
+    before = run(env, as_of=sunday, now=datetime.combine(sunday, time(14, 30), TAIPEI))  # 太平洋時間週六 23:30
+    assert before.matchup.week.week == 1 and before.matchup.open_from == sunday
+    after = run(env, as_of=sunday, now=datetime.combine(sunday, time(19), TAIPEI))
+    assert after.matchup.week.week == 2 and after.matchup.open_from == sunday + timedelta(days=1)
+    assert conn.execute("SELECT week, open_from FROM projection.matchup_run ORDER BY id").fetchall() == [
+        (1, sunday), (2, sunday + timedelta(days=1))]
+
+
+def test_run_uses_matching_score(env):
+    conn, _ = env
+    latest = add_score(conn, pts=(100.0, 40.0))
+    add_score(conn, coverage_through=AS_OF - timedelta(days=2), pts=(999.0, 999.0))  # 涵蓋日不符：不用
+    result = run(env)
+    rows = team_rows(conn)
+    assert rows["T00"][1:] == rows["T01"][1:] == (latest, None) and rows["T00"][0] is not None
+    assert rows["T02"][1:] == (None, None)
+    pts = dict(conn.execute("SELECT team, actual FROM projection.matchup_category WHERE category = 'pts' "
+                            "AND team IN ('T00', 'T01')").fetchall())
+    assert pts == {"T00": 100.0, "T01": 40.0}
+    assert result.matchup.team("T00").score_run_id == latest
+
+
+def test_stale_score_is_unavailable(env):
+    conn, _ = env
+    clear_scores(conn)
+    add_score(conn, coverage_through=AS_OF - timedelta(days=2))
+    result = run(env)
+    reason = f"找不到涵蓋到 {AS_OF - timedelta(days=1)} 的 Yahoo 比分"
+    rows = team_rows(conn)
+    assert rows["T00"] == rows["T01"] == (None, None, reason)
+    assert rows["T02"][0] is not None and rows["T02"][2] is None
+    assert conn.execute("SELECT count(*) FROM projection.matchup_stream WHERE team IN ('T00', 'T01')").fetchone() == (0,)
+    assert conn.execute("SELECT bool_or(recommended) FROM projection.matchup_lineup "
+                        "WHERE team IN ('T00', 'T01')").fetchone() == (False,)
+    assert result.written and result.message.endswith(f"T00 vs T01: no advice ({reason})")
+    text = weekly.render_summary(result.matchup, pd.Series(dtype=object))
+    assert f"T00 今日無建議：{reason}" in text and "本週勝率" not in text and "Streaming" not in text
+
+
+def test_failed_scrape_reason_is_shown(env):
+    conn, _ = env
+    clear_scores(conn)
+    midnight = datetime.combine(AS_OF, time(0), ET)
+    fail_score(conn, "昨天的錯誤", midnight - timedelta(minutes=1))
+    fail_score(conn, "Yahoo 對戰頁找不到統計表（頁面可能改版）\n細項", midnight + timedelta(hours=1, minutes=30))
+    run(env)
+    assert team_rows(conn)["T00"] == (None, None, "Yahoo 對戰頁找不到統計表（頁面可能改版）")
+
+
+def test_old_failure_is_not_the_reason(env):
+    conn, _ = env
+    clear_scores(conn)
+    fail_score(conn, "昨天的錯誤", datetime.combine(AS_OF, time(0), ET) - timedelta(minutes=1))
+    run(env)
+    assert team_rows(conn)["T00"][2] == f"找不到涵蓋到 {AS_OF - timedelta(days=1)} 的 Yahoo 比分"
+
+
+def test_first_day_of_week_needs_no_score(env):
+    conn, _ = env
+    clear_scores(conn)
+    monday = WEEK1[0]
+    result = run(env, as_of=monday, now=datetime.combine(monday, time(2), ET))  # 太平洋時間 23:00，尚未鎖定
+    assert result.matchup.open_from == monday
+    w, score_run_id, reason = team_rows(conn)["T00"]
+    assert w is not None and score_run_id is None and reason is None
+    assert conn.execute("SELECT bool_and(recommended) FROM projection.matchup_lineup WHERE team = 'T00'").fetchone() == (
+        True,)
+
+
+def test_other_teams_unchanged(env):
+    conn, p = env
+    add_score(conn, pts=(500.0, 0.0))
+    run(env)
+    league = load_league(p["rosters.csv"], p["league.json"], set(IDS) | {"ghost"})
+    week = LeagueWeek(2027, 1, WEEK1[0], WEEK1[-1], False)
+    pairs = {TEAMS[2 * i]: TEAMS[2 * i + 1] for i in range(6)}
+    inp = weekly.load_inputs(conn, 2027, week, AS_OF, league, pairs | {b: a for a, b in pairs.items()},
+                             proj_rows(IDS), values(IDS), pd.DataFrame(columns=["return_date"]), 2.0, 1.0)
+    old = {t.team: t.win_prob_week for t in weekly.compute(inp)}
+    rows = team_rows(conn)
+    assert all(rows[t][0] == pytest.approx(old[t]) for t in TEAMS[2:])
+
+
+def sync_rosters_run(conn, roster_date: str | None, status: str = "success") -> None:
+    conn.execute("INSERT INTO raw.ingest_run (command, args, status) VALUES ('sync-rosters', %s, %s)",
+                 (json.dumps({"rosters": {"result": "committed", "roster_date": roster_date}}), status))
+
+
+def test_load_roster_date_takes_latest_successful_sync(env):
+    conn, _ = env
+    assert weekly.wh.load_roster_date(conn) is None
+    sync_rosters_run(conn, "2026-10-20")
+    sync_rosters_run(conn, None, status="failed")
+    assert weekly.wh.load_roster_date(conn) == date(2026, 10, 20)
+    sync_rosters_run(conn, None)
+    assert weekly.wh.load_roster_date(conn) is None
+
+
+@pytest.mark.parametrize("roster_date, slot", [(AS_OF, "BN"), (AS_OF - timedelta(days=1), "PG")])
+def test_locked_as_of_uses_rosters_slots_only_for_that_day(env, roster_date, slot):
+    conn, p = env
+    rosters = pd.read_csv(p["rosters.csv"], dtype=str, keep_default_na=False)
+    rosters.loc[rosters["player_id"] == "p00", "slot"] = "BN"  # 名單頁上 p00 當天坐板凳
+    rosters.to_csv(p["rosters.csv"], index=False)
+    sync_rosters_run(conn, roster_date.isoformat())
+    result = run(env)  # 預設 now：as_of 已鎖定
+    assert result.matchup.team("T00").lineup[AS_OF] == {"p00": slot}

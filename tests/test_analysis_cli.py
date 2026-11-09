@@ -271,8 +271,8 @@ def test_matchup_command_prints_summary(monkeypatch, conn, tmp_path):
     use_db(monkeypatch, conn, tmp_path)
     seen = {}
 
-    def fake_run(c, season, as_of, *paths):
-        seen.update(season=season, as_of=as_of, paths=paths)
+    def fake_run(c, season, as_of, now, *paths):
+        seen.update(season=season, as_of=as_of, now=now, paths=paths)
         return weekly.RunResult(True, "wrote matchup for season 2027 week 3", sample())
 
     monkeypatch.setattr(cli.weekly, "run", fake_run)
@@ -281,7 +281,7 @@ def test_matchup_command_prints_summary(monkeypatch, conn, tmp_path):
                                                                         "display_name": ["Alpha", "Free"]}))
     result = runner.invoke(cli.app, ["matchup", "--season", "2027"])
     assert result.exit_code == 0, result.output
-    assert seen["season"] == 2027 and seen["as_of"] == date(2026, 11, 2)
+    assert seen["season"] == 2027 and seen["as_of"] == date(2026, 11, 2) and seen["now"].tzinfo is not None
     assert seen["paths"] == (cli.PARAMS_PATH, cli.ROSTERS_PATH, cli.LEAGUE_PATH, cli.WEEKS_PATH, cli.SCHEDULE_PATH,
                              cli.INSEASON_ADJUSTMENTS_PATH)
     assert "A vs B：本週勝率 75%（領先 11 · 拉鋸 0 · 落後 0）" in result.output

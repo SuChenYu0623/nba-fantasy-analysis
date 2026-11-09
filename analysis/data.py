@@ -1,6 +1,8 @@
-"""從 staging／mart 讀資料成 DataFrame。analysis 只讀這兩層。"""
-from datetime import date
+"""從 staging／mart 讀資料成 DataFrame。analysis 只讀這兩層；例外是 raw 層的 Yahoo 比分與名單同步紀錄
+（只有 raw 有，沒有經過 dbt）。"""
+from datetime import date, datetime
 
+import numpy as np
 import pandas as pd
 
 from analysis.categories import STAT_COLUMNS
@@ -93,3 +95,47 @@ def load_played(conn, season: int, before: date) -> set[str]:
         """,
         (season, before),
     )["player_id"])
+
+
+def load_matchup_score(conn, season: int, week: int, coverage_through: date) -> tuple[int, dict[str, np.ndarray]] | None:
+    """涵蓋到 coverage_through 的 Yahoo 週累計比分，取最新一次抓取（run_id 最大）：(run_id, 隊 → STAT_COLUMNS 向量)；沒有則 None。"""
+    df = _frame(
+        conn,
+        f"""
+        SELECT run_id, team, {', '.join(STAT_COLUMNS)}
+        FROM raw.yahoo_matchup_score
+        WHERE run_id = (SELECT max(run_id) FROM raw.yahoo_matchup_score
+                        WHERE season = %s AND week = %s AND coverage_through = %s)
+        """,
+        (season, week, coverage_through),
+    )
+    if df.empty:
+        return None
+    return int(df["run_id"].iloc[0]), dict(zip(df["team"], df[list(STAT_COLUMNS)].to_numpy(dtype=float)))
+
+
+def load_score_failure(conn, since: datetime) -> str | None:
+    """since 之後最新一筆失敗的 sync-matchup-score 的錯誤第一行；沒有則 None。"""
+    row = conn.execute(
+        """
+        SELECT errors->0->>'error' FROM raw.ingest_run
+        WHERE command = 'sync-matchup-score' AND status = 'failed' AND started_at >= %s
+        ORDER BY id DESC LIMIT 1
+        """,
+        (since,),
+    ).fetchone()
+    if row is None or not row[0]:
+        return None
+    return row[0].strip().splitlines()[0]
+
+
+def load_roster_date(conn) -> date | None:
+    """最新一筆成功的 sync-rosters 抓到的 Starting Rosters 頁日期；沒有或頁面沒標日期則 None。"""
+    row = conn.execute(
+        """
+        SELECT args->'rosters'->>'roster_date' FROM raw.ingest_run
+        WHERE command = 'sync-rosters' AND status = 'success'
+        ORDER BY id DESC LIMIT 1
+        """
+    ).fetchone()
+    return date.fromisoformat(row[0]) if row and row[0] else None

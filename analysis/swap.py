@@ -48,17 +48,18 @@ class SwapResult:
 
 
 def swapped_plan(inp: WeekInputs, ids: list[str], base: dict[date, dict[str, str]], theirs: Totals, drop: str,
-                 add: str) -> dict[date, dict[str, str]]:
+                 add: str, team: str) -> dict[date, dict[str, str]]:
     """丟 drop、簽 add 後的建議陣容（spec §3.2、§3.3）：as_of 當天以前（含當天）沿用 base；之後的日子先以新名單依價值排，
-    再交給 recommend 重排。簽入的人因此從 as_of 隔天才上場，被丟的人已發生的數據照算。"""
+    再交給 recommend（以 team 的視角）重排。簽入的人因此從 as_of 隔天才上場，被丟的人已發生的數據照算。"""
     new_ids = [p for p in ids if p != drop] + [add]
     start = {d: slots if d <= inp.as_of else by_value(_candidates(inp, new_ids, d), inp.rank, inp.eligibility)
              for d, slots in base.items()}
-    return recommend(inp, new_ids, start, theirs)
+    return recommend(inp, new_ids, start, theirs, team)[0]
 
 
-def _probs(inp: WeekInputs, plan: dict[date, dict[str, str]], theirs: Totals) -> tuple[float, float, tuple[float, ...]]:
-    mine = _totals(inp, plan)
+def _probs(inp: WeekInputs, plan: dict[date, dict[str, str]], theirs: Totals,
+           team: str) -> tuple[float, float, tuple[float, ...]]:
+    mine = _totals(inp, plan, team)
     w, e = objective(inp, mine, theirs)
     return w, e, tuple(float(p) for p in category_probs(inp, mine, theirs))
 
@@ -117,8 +118,8 @@ def swap_options(conn, drop: str, team: str | None = None, season: int | None = 
     # 基準與 weekly.compute / team_week 相同：雙方先依價值排，我方再以 recommend 排 as_of 之後
     base, theirs_plan = ({d: by_value(_candidates(inp, inp.teams[t], d), inp.rank, inp.eligibility) for d in inp.days}
                          for t in (team, opponent))
-    theirs = _totals(inp, theirs_plan)
-    w, e, probs = _probs(inp, recommend(inp, ids, base, theirs), theirs)
+    theirs = _totals(inp, theirs_plan, opponent)
+    w, e, probs = _probs(inp, recommend(inp, ids, base, theirs, team)[0], theirs, team)
 
     future = [d for d in inp.days if d > as_of]
     options = []
@@ -127,6 +128,7 @@ def swap_options(conn, drop: str, team: str | None = None, season: int | None = 
             continue
         games = sum(f in inp.scheduled.get(d, ()) and inp.available(f, d) for d in future)
         if games:
-            options.append(SwapOption(f, games, *_probs(inp, swapped_plan(inp, ids, base, theirs, drop, f), theirs)))
+            options.append(SwapOption(f, games, *_probs(inp, swapped_plan(inp, ids, base, theirs, drop, f, team),
+                                                        theirs, team)))
     options.sort(key=lambda o: (o.win_prob, o.expected_wins), reverse=True)
     return SwapResult(season, week_num, week_start, week_end, as_of, team, opponent, drop, w, e, probs, options)

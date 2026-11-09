@@ -1,6 +1,6 @@
 import subprocess
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import psycopg
@@ -188,8 +188,9 @@ def _update_moves(conn: psycopg.Connection, stats: RunStats, today: date) -> boo
 def _update_matchup(conn: psycopg.Connection, stats: RunStats, today: date) -> bool:
     """重算本週 12 隊的對戰、先發與 streaming 並寫入 projection.matchup_* 與 league.roster（不印摘要）。回傳是否失敗；失敗不阻擋備份。"""
     try:
-        result = analysis_weekly.run(conn, analysis_inseason.season_of(today), today, PARAMS_PATH, ROSTERS_PATH,
-                                     LEAGUE_PATH, WEEKS_PATH, SCHEDULE_PATH, INSEASON_ADJUSTMENTS_PATH)
+        result = analysis_weekly.run(conn, analysis_inseason.season_of(today), today, datetime.now(timezone.utc),
+                                     PARAMS_PATH, ROSTERS_PATH, LEAGUE_PATH, WEEKS_PATH, SCHEDULE_PATH,
+                                     INSEASON_ADJUSTMENTS_PATH)
         conn.commit()
     except Exception as exc:
         conn.rollback()

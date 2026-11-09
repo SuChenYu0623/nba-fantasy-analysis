@@ -51,7 +51,7 @@ def test_swapped_plan_keeps_days_through_as_of(env, monkeypatch):
     base = {t: {d: by_value(weekly._candidates(inp, ids, d), inp.rank, inp.eligibility) for d in inp.days}
             for t, ids in inp.teams.items()}
     theirs = weekly._totals(inp, base["T01"])
-    plan = swapped_plan(inp, inp.teams["T00"], base["T00"], theirs, drop="p00", add="f2")
+    plan = swapped_plan(inp, inp.teams["T00"], base["T00"], theirs, drop="p00", add="f2", team="T00")
     for d in WEEK1[:3]:
         assert plan[d] == base["T00"][d] and "f2" not in plan[d]
     for d in WEEK1[3:]:

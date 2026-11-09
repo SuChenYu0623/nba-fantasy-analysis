@@ -30,10 +30,13 @@ def stats(**kw) -> np.ndarray:
 
 
 def make(teams, per_game, *, as_of=BEFORE, scheduled=None, actual=None, dnp=None, out_until=None, opponents=None,
-         free_agents=(), tau2=1.0, week_tau2=None, rank=None) -> weekly.WeekInputs:
+         free_agents=(), tau2=1.0, week_tau2=None, rank=None, open_from=None, my_team="", scores=None,
+         unavailable=None, locked_slots=None) -> weekly.WeekInputs:
     ids = [p for members in teams.values() for p in members] + list(free_agents)
     return weekly.WeekInputs(
-        days=DAYS, as_of=as_of, teams=teams,
+        days=DAYS, as_of=as_of, open_from=as_of + timedelta(days=1) if open_from is None else open_from,
+        my_team=my_team, scores=scores or {}, unavailable=unavailable or {}, locked_slots=locked_slots or {},
+        teams=teams,
         opponents={"A": "B", "B": "A"} if opponents is None else opponents,
         per_game=per_game, rank=rank or {p: float(i) for i, p in enumerate(ids)},
         eligibility={p: eligible(ANY) for p in ids},
@@ -419,3 +422,93 @@ def test_stream_delta_exactly_at_minimum_is_kept(monkeypatch):
     monkeypatch.setattr(weekly, "objective", lambda i, a, b: (0.051 if a.future[pts] > 300 else 0.05, real(i, a, b)[1]))
     out = team(weekly.compute(inp), "A").streams
     assert out["add"].tolist() == ["star"] and out.iloc[0]["delta"] == 0.001
+
+
+def test_score_replaces_actual_before_as_of():
+    # A 前兩天的 ESPN 實際 pts 合計 10，Yahoo 比分 pts 50 → A 的 actual pts ＝ 50 ＋ as_of 當天已打的 7
+    actual = {DAYS[0]: {"a": stats(pts=5)}, DAYS[1]: {"a": stats(pts=5)}, DAYS[2]: {"a": stats(pts=7)}}
+    inp = make({"A": ["a"], "B": ["b"]}, {"a": stats(pts=20), "b": stats(pts=20)}, as_of=DAYS[2], actual=actual,
+               scores={"A": stats(pts=50)})
+    pts = STAT_COLUMNS.index("pts")
+    a, b = team(weekly.compute(inp), "A"), team(weekly.compute(inp), "B")
+    assert a.actual[pts] == 57 and a.projected[pts] == 57 + 4 * 20
+    assert (a.played, a.remaining) == (3, 4)  # 已發生的場次仍依推算陣容計數（只供顯示）
+    assert b.actual[pts] == 0
+    # 對手視角看 A 也用同一份比分
+    p = CATEGORIES.index("pts")
+    assert b.win_probs[p] == pytest.approx(1 - a.win_probs[p])
+
+
+def test_open_day_gets_recommendation_before_lock():
+    mine = [f"a{i}" for i in range(10)] + ["tov"]
+    theirs = [f"b{i}" for i in range(10)]
+    per_game = {p: stats(pts=10, tov=1) for p in mine + theirs} | {"tov": stats(tov=10)}
+    rank = {"tov": 0.0} | {p: float(i + 1) for i, p in enumerate(mine[:-1] + theirs)}
+    inp = make({"A": mine, "B": theirs}, per_game, as_of=DAYS[0], open_from=DAYS[0], rank=rank, tau2=4.0)
+    a = team(weekly.compute(inp), "A")
+    assert a.recommended and all(a.lineup[d]["tov"] == "BN" for d in DAYS)  # as_of 當天未鎖定：也依目標函數
+
+
+def test_locked_as_of_uses_yahoo_slots_when_available():
+    per_game = {p: stats(pts=10) for p in ("p", "q", "b")}
+    locked = {"A": {"p": "BN", "q": "PG"}}
+    inp = make({"A": ["p", "q"], "B": ["b"]}, per_game, as_of=DAYS[2], open_from=DAYS[3], locked_slots=locked)
+    a = team(weekly.compute(inp), "A")
+    assert a.lineup[DAYS[2]] == {"p": "BN", "q": "PG"}
+    assert a.remaining == 1 + 4 * 2
+    assert "BN" not in a.lineup[DAYS[3]].values()
+    unlocked = team(weekly.compute(replace(inp, locked_slots={})), "A")
+    assert "BN" not in unlocked.lineup[DAYS[2]].values()  # 沒有 Yahoo 格位時依價值
+
+
+def bench_league(**kw) -> weekly.WeekInputs:
+    """兩隊各有一位只會失誤的 tov；tov 只有 DAYS[4]、DAYS[5] 有比賽。讓他坐板凳 TO 從必輸變成五五波。"""
+    per_game = {p: stats(pts=10, reb=5, tov=1) for p in ("a", "b")} | {"ta": stats(tov=10), "tb": stats(tov=10)}
+    scheduled = {d: {"a", "b"} | ({"ta", "tb"} if d in (DAYS[4], DAYS[5]) else set()) for d in DAYS}
+    return make({"A": ["a", "ta"], "B": ["b", "tb"]}, per_game, as_of=DAYS[3], scheduled=scheduled, **kw)
+
+
+def test_bench_only_for_my_team():
+    inp = bench_league(my_team="A")
+    a, b = team(weekly.compute(inp), "A"), team(weekly.compute(inp), "B")
+    assert a.lineup[DAYS[4]]["ta"] == "BN" and a.bench_gain
+    assert b.lineup[DAYS[4]]["tb"] != "BN" and b.lineup[DAYS[5]]["tb"] != "BN" and not b.bench_gain
+    plain = team(weekly.compute(bench_league()), "A")  # 沒有指定我隊：不做坐板凳搜尋
+    assert plain.lineup[DAYS[4]]["ta"] != "BN" and not plain.bench_gain
+
+
+def test_bench_gain_recorded_per_day(monkeypatch):
+    inp = bench_league(my_team="A")
+    a = team(weekly.compute(inp), "A")
+    # DAYS[4] 坐板凳：TO 從必輸變五五波，相對於兩天都上場（DAYS[5] 仍依價值上場）
+    # as_of（DAYS[3]）之前沒有實際紀錄：a、b 各打 DAYS[3:] 4 場
+    theirs = weekly.Totals(np.zeros(S), 4 * inp.per_game["b"] + 2 * inp.per_game["tb"], 0, 6)
+
+    def w(days_out):
+        future = 4 * inp.per_game["a"] + (2 - days_out) * inp.per_game["ta"]
+        return weekly.objective(inp, weekly.Totals(np.zeros(S), future, 0, 4 + 2 - days_out), theirs)[0]
+
+    gain = w(1) - w(0)
+    assert a.bench_gain == {DAYS[4]: {"ta": pytest.approx(gain)}} and gain >= weekly.BENCH_MIN_GAIN
+    # DAYS[5] 再坐板凳只多一點點（< 1%）：照能上盡上
+    assert 0 < w(2) - w(1) < weekly.BENCH_MIN_GAIN and a.lineup[DAYS[5]]["ta"] != "BN"
+    assert a.win_prob_week == pytest.approx(w(1))
+    # 門檻邊界：增量剛好等於門檻仍採用，高於增量就不坐
+    monkeypatch.setattr(weekly, "BENCH_MIN_GAIN", a.bench_gain[DAYS[4]]["ta"])
+    assert team(weekly.compute(inp), "A").lineup[DAYS[4]]["ta"] == "BN"
+    monkeypatch.setattr(weekly, "BENCH_MIN_GAIN", gain + 1e-9)
+    a = team(weekly.compute(inp), "A")
+    assert not a.bench_gain and a.lineup[DAYS[4]]["ta"] != "BN"
+
+
+def test_unavailable_team_has_no_win_prob_lineup_recommendation_or_streams():
+    reason = "Yahoo 對戰比分抓取失敗：需要人工登入"
+    inp = stream_league({"star": stats(pts=40, reb=15)}, as_of=DAYS[2], my_team="A",
+                        unavailable={"A": reason, "B": reason})
+    for name, opp in (("A", "B"), ("B", "A")):
+        t = team(weekly.compute(inp), name)
+        assert t.opponent == opp and t.unavailable_reason == reason and not t.recommended
+        assert t.win_prob_week is None and t.win_probs is None and t.expected_wins is None
+        assert t.streams.empty and not t.bench_gain
+    a = team(weekly.compute(inp), "A")
+    assert "BN" not in a.lineup[DAYS[3]].values()  # 依價值排：不到 10 人全部上場

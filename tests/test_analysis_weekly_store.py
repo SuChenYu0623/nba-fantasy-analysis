@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date
 
 import numpy as np
@@ -26,16 +27,17 @@ def sample(teams=("A", "B", "C")) -> weekly.Matchup:
     stream = pd.DataFrame({"add": ["f1"], "drop": ["a2"], "add_games": [3], "delta": [0.4],
                            "gain_cat": ["pts"], "loss_cat": [None]})
     built = {
-        "A": weekly.TeamWeek("A", "B", {MON: {"a1": "PG", "a2": "BN"}, TUE: {"a1": "Util"}}, True, a_actual,
-                             a_actual * 2, 1, 1, np.full(C, 0.6), 0.75, 6.6, stream),
+        "A": weekly.TeamWeek("A", "B", {MON: {"a1": "PG", "a2": "BN"}, TUE: {"a1": "Util", "a2": "BN"}}, True,
+                             a_actual, a_actual * 2, 1, 1, np.full(C, 0.6), 0.75, 6.6, stream,
+                             bench_gain={TUE: {"a2": 0.02}}, score_run_id=7),
         "B": weekly.TeamWeek("B", "A", {MON: {"b1": "C"}, TUE: {}}, True, np.zeros(S), np.zeros(S), 0, 1,
-                             np.full(C, 0.4), 0.25, 4.4, weekly._no_streams()),
+                             np.full(C, 0.4), 0.25, 4.4, weekly._no_streams(), score_run_id=7),
         "C": weekly.TeamWeek("C", None, {MON: {}, TUE: {}}, False, np.zeros(S), np.zeros(S), 0, 0, None, None, None,
                              weekly._no_streams()),
     }
     week = LeagueWeek(2027, 3, MON, date(2026, 11, 8), False)
     return weekly.Matchup(week, MON, "B 季中快照 2026-11-01", "A", 3.0, True, [built[t] for t in teams],
-                           2.5, "g", date(2026, 11, 1), {"a1": date(2026, 11, 5)})
+                           2.5, "g", date(2026, 11, 1), {"a1": date(2026, 11, 5)}, TUE)
 
 
 def count(conn, table: str) -> int:
@@ -55,6 +57,9 @@ def test_write_matchup_inserts_one_run(conn):
                        "run_at, week_spread, method, projection_as_of FROM projection.matchup_run WHERE id = %s", (run_id,)).fetchone()
     assert row[:9] == (2027, 3, MON, date(2026, 11, 8), MON, "B 季中快照 2026-11-01", "A", 3.0, True) and row[9]
     assert (row[10], row[11], row[12]) == (2.5, "g", date(2026, 11, 1))
+    assert conn.execute("SELECT open_from FROM projection.matchup_run WHERE id = %s", (run_id,)).fetchone() == (TUE,)
+    assert conn.execute("SELECT team, score_run_id, unavailable_reason FROM projection.matchup_team WHERE run_id = %s "
+                        "ORDER BY team", (run_id,)).fetchall() == [("A", 7, None), ("B", 7, None), ("C", None, None)]
     assert conn.execute("SELECT player_id, return_date FROM projection.matchup_out WHERE run_id = %s",
                         (run_id,)).fetchall() == [("a1", date(2026, 11, 5))]
     assert conn.execute("SELECT team, opponent, win_prob_week, expected_wins, games_played, games_remaining "
@@ -66,10 +71,11 @@ def test_write_matchup_inserts_one_run(conn):
     assert cats[("A", "fg_pct")] == (0.5, 0.5, 0.6) and cats[("A", "pts")] == (30.0, 60.0, 0.6)
     assert cats[("A", "ft_pct")] == (None, None, 0.6) and cats[("A", "tov")] == (2.0, 4.0, 0.6)
     assert cats[("C", "pts")] == (0.0, 0.0, None)
-    assert conn.execute("SELECT team, game_date, player_id, slot, recommended FROM projection.matchup_lineup "
+    # recommended ＝ 隊伍有建議且當天 ≥ open_from；bench_gain 只寫在建議坐板凳的列
+    assert conn.execute("SELECT team, game_date, player_id, slot, recommended, bench_gain FROM projection.matchup_lineup "
                         "WHERE run_id = %s ORDER BY team, game_date, player_id", (run_id,)).fetchall() == [
-        ("A", MON, "a1", "PG", False), ("A", MON, "a2", "BN", False), ("A", TUE, "a1", "Util", True),
-        ("B", MON, "b1", "C", False)]
+        ("A", MON, "a1", "PG", False, None), ("A", MON, "a2", "BN", False, None), ("A", TUE, "a1", "Util", True, None),
+        ("A", TUE, "a2", "BN", True, 0.02), ("B", MON, "b1", "C", False, None)]
     assert conn.execute("SELECT team, rank, add_id, drop_id, add_games, delta, gain_cat, loss_cat "
                         "FROM projection.matchup_stream WHERE run_id = %s", (run_id,)).fetchall() == [
         ("A", 1, "f1", "a2", 3, 0.4, "pts", None)]
@@ -97,3 +103,28 @@ def test_slot_is_checked_and_children_cascade(conn):
                      "VALUES (%s, 'A', '2026-11-04', 'a1', 'IL', false)", (run_id,))
     conn.execute("DELETE FROM projection.matchup_run WHERE id = %s", (run_id,))
     assert sum(count(conn, t) for t in ("matchup_team", "matchup_category", "matchup_lineup", "matchup_stream")) == 0
+
+
+def test_write_matchup_open_day_and_unavailable_reason(conn):
+    truncate_projection(conn)
+    m = sample()
+    reason = "找不到涵蓋到 2026-11-01 的 Yahoo 比分"
+    teams = [replace(t, recommended=False, win_probs=None, win_prob_week=None, expected_wins=None,
+                     streams=weekly._no_streams(), bench_gain={}, score_run_id=None, unavailable_reason=reason)
+             if t.team in ("A", "B") else t for t in m.teams]
+    run_id = weekly.write_matchup(conn, replace(m, teams=teams, open_from=MON))
+    assert conn.execute("SELECT open_from FROM projection.matchup_run").fetchone() == (MON,)
+    assert conn.execute("SELECT team, win_prob_week, score_run_id, unavailable_reason FROM projection.matchup_team "
+                        "WHERE run_id = %s ORDER BY team", (run_id,)).fetchall() == [
+        ("A", None, None, reason), ("B", None, None, reason), ("C", None, None, None)]
+    assert conn.execute("SELECT bool_or(recommended), count(bench_gain) FROM projection.matchup_lineup").fetchone() == (
+        False, 0)
+    assert count(conn, "matchup_stream") == 0
+
+
+def test_open_day_is_recommended(conn):
+    truncate_projection(conn)
+    run_id = weekly.write_matchup(conn, replace(sample(), open_from=MON))
+    assert conn.execute("SELECT game_date, bool_and(recommended) FROM projection.matchup_lineup WHERE run_id = %s "
+                        "AND team = 'A' GROUP BY game_date ORDER BY game_date", (run_id,)).fetchall() == [
+        (MON, True), (TUE, True)]
