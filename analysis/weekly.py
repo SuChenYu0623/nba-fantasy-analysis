@@ -540,6 +540,13 @@ def load_week_spread(path: Path) -> float | None:
     return spread
 
 
+def load_locked_slots(conn, league: League, as_of: date, first: date) -> dict[str, dict[str, str]]:
+    """as_of 已鎖定（first > as_of）且最新名單頁日期 ＝ as_of 時，各隊 as_of 當天在 Yahoo 的格位；否則空。"""
+    if first > as_of and wh.load_roster_date(conn) == as_of:
+        return {team: dict(zip(g["player_id"], g["slot"])) for team, g in league.rosters.groupby("team")}
+    return {}
+
+
 def run(conn, season: int, as_of: date, now: datetime, params_path: Path, rosters_path: Path, league_path: Path,
         weeks_path: Path, schedule_path: Path, adjustments_path: Path) -> RunResult:
     """算 12 隊本週的對戰、先發與 streaming，新增一組 projection.matchup_*（spec §5）；`nba-analysis matchup` 與
@@ -586,9 +593,7 @@ def run(conn, season: int, as_of: date, now: datetime, params_path: Path, roster
             reason = (wh.load_score_failure(conn, datetime.combine(as_of, time(0), ET))
                       or f"找不到涵蓋到 {as_of - timedelta(days=1)} 的 Yahoo 比分")
             unavailable = dict.fromkeys(mine_vs, reason)
-    locked_slots = {}
-    if first > as_of and wh.load_roster_date(conn) == as_of:
-        locked_slots = {team: dict(zip(g["player_id"], g["slot"])) for team, g in league.rosters.groupby("team")}
+    locked_slots = load_locked_slots(conn, league, as_of, first)
     inp = load_inputs(conn, season, week, as_of, league, pairs, proj, values, adjustments, variance_scale, week_spread,
                       open_from=first, my_team=league.my_team, scores=scores, unavailable=unavailable,
                       locked_slots=locked_slots)

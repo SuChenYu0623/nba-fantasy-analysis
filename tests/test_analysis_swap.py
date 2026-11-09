@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, time
 
 import pandas as pd
 import pytest
@@ -9,9 +9,10 @@ from analysis.categories import CATEGORIES
 from analysis.league import LeagueError, load_league
 from analysis.lineup import by_value
 from analysis.store import write_snapshot
-from analysis.swap import SwapInvalid, SwapNotFound, swap_options, swapped_plan
+from analysis.swap import SwapInvalid, SwapNotFound, SwapUnavailable, swap_options, swapped_plan
 from tests.analysis_support import frame, game
-from tests.test_analysis_weekly_run import AS_OF, IDS, ROSTERED, WEEK1, env, proj_rows, run, values  # noqa: F401
+from tests.test_analysis_weekly_run import (AS_OF, ET, IDS, ROSTERED, WEEK1, add_score, env, proj_rows,  # noqa: F401
+                                            run, values)
 
 
 def stored_w(conn, team="T00") -> float:
@@ -139,3 +140,65 @@ def test_missing_roster_is_not_found(env):
     with pytest.raises(SwapNotFound, match="league.roster is empty") as info:
         swap_options(conn, "p00")
     assert isinstance(info.value.__cause__, LeagueError)
+
+
+def test_unavailable_run_rejected(env):
+    conn, _ = env
+    run(env)
+    conn.execute("UPDATE projection.matchup_team SET unavailable_reason = '找不到比分' WHERE team = 'T00'")
+    with pytest.raises(SwapUnavailable, match="找不到比分") as info:
+        swap_options(conn, "p00")
+    assert isinstance(info.value, SwapNotFound)
+
+
+def test_unavailable_opponent_rejected(env):
+    conn, _ = env
+    run(env)
+    conn.execute("UPDATE projection.matchup_team SET unavailable_reason = '對手原因' WHERE team = 'T01'")
+    with pytest.raises(SwapUnavailable, match="對手原因"):
+        swap_options(conn, "p00")
+
+
+def test_rebuild_uses_stored_score(env):
+    """基準 W 與存下的相同；之後再抓到更新的比分也不影響（用 score_run_id，不是最新一次）。"""
+    conn, _ = env
+    add_score(conn, pts=(100.0, 40.0))
+    run(env)
+    assert conn.execute("SELECT score_run_id FROM projection.matchup_team WHERE team = 'T00'").fetchone()[0]
+    add_score(conn, pts=(0.0, 999.0))
+    assert swap_options(conn, "p00").win_prob == pytest.approx(stored_w(conn))
+    assert swap_options(conn, "p01", team="T01", season=2027).win_prob == pytest.approx(stored_w(conn, "T01"))
+
+
+def test_baseline_matches_unlocked_run(env):
+    """as_of 當天未鎖定（open_from ＝ as_of）：基準仍與存下的 W 相同。"""
+    conn, _ = env
+    run(env, now=datetime.combine(AS_OF, time(1), ET))
+    assert conn.execute("SELECT open_from FROM projection.matchup_run").fetchone()[0] == AS_OF
+    result = swap_options(conn, "p00")
+    assert result.win_prob == pytest.approx(stored_w(conn))
+    assert {o.add_games for o in result.options} == {5}  # as_of 當天也算可上場
+
+
+def test_old_run_without_open_from_treated_as_next_day(env):
+    conn, _ = env
+    run(env)
+    expected = swap_options(conn, "p00")
+    conn.execute("UPDATE projection.matchup_run SET open_from = NULL")
+    assert swap_options(conn, "p00") == expected
+
+
+def test_swapped_plan_recommends_open_day(env, monkeypatch):
+    conn, p = env
+    monkeypatch.setattr(weekly.wh, "load_games", lambda c: frame([]))
+    league = load_league(p["rosters.csv"], p["league.json"], set(IDS) | {"ghost"})
+    week = LeagueWeek(2027, 1, WEEK1[0], WEEK1[-1], False)
+    inp = weekly.load_inputs(conn, 2027, week, AS_OF, league, {"T00": "T01", "T01": "T00"}, proj_rows(IDS),
+                             values(IDS), pd.DataFrame(columns=["return_date"]), 2.0, 1.0,
+                             open_from=AS_OF, my_team="T00")
+    base = {t: {d: by_value(weekly._candidates(inp, ids, d), inp.rank, inp.eligibility) for d in inp.days}
+            for t, ids in inp.teams.items()}
+    theirs = weekly._totals(inp, base["T01"])
+    plan = swapped_plan(inp, inp.teams["T00"], base["T00"], theirs, drop="p00", add="f2", team="T00")
+    assert plan[WEEK1[1]] == base["T00"][WEEK1[1]]
+    assert "f2" in plan[AS_OF] and "p00" not in plan[AS_OF]
