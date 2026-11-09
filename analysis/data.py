@@ -115,18 +115,19 @@ def load_matchup_score(conn, season: int, week: int, coverage_through: date) -> 
 
 
 def load_score_failure(conn, since: datetime) -> str | None:
-    """since 之後最新一筆失敗的 sync-matchup-score 的錯誤第一行；沒有則 None。"""
+    """since 之後最新一筆 sync-matchup-score 為 failed 時回傳其錯誤第一行；沒有、最新一筆不是 failed 或沒有錯誤文字則 None。"""
     row = conn.execute(
         """
-        SELECT errors->0->>'error' FROM raw.ingest_run
-        WHERE command = 'sync-matchup-score' AND status = 'failed' AND started_at >= %s
+        SELECT status, errors->0->>'error' FROM raw.ingest_run
+        WHERE command = 'sync-matchup-score' AND started_at >= %s
         ORDER BY id DESC LIMIT 1
         """,
         (since,),
     ).fetchone()
-    if row is None or not row[0]:
+    if row is None or row[0] != "failed":
         return None
-    return row[0].strip().splitlines()[0]
+    lines = (row[1] or "").strip().splitlines()
+    return lines[0] if lines else None
 
 
 def load_roster_date(conn) -> date | None:

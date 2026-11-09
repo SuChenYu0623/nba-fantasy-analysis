@@ -119,6 +119,12 @@ def test_write_matchup_open_day_and_unavailable_reason(conn):
         ("A", None, None, reason), ("B", None, None, reason), ("C", None, None, None)]
     assert conn.execute("SELECT bool_or(recommended), count(bench_gain) FROM projection.matchup_lineup").fetchone() == (
         False, 0)
+    # 不出建議的隊不留推估值：類別列仍在，actual／projected／win_prob 都是 NULL
+    assert conn.execute("SELECT team, count(*), count(actual), count(projected), count(win_prob) "
+                        "FROM projection.matchup_category WHERE team IN ('A', 'B') GROUP BY team ORDER BY team"
+                        ).fetchall() == [("A", C, 0, 0, 0), ("B", C, 0, 0, 0)]
+    assert conn.execute("SELECT actual FROM projection.matchup_category WHERE team = 'C' AND category = 'pts'"
+                        ).fetchone() == (0.0,)  # 其他隊照常寫
     assert count(conn, "matchup_stream") == 0
 
 

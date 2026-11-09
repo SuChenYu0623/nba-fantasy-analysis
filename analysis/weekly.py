@@ -413,7 +413,8 @@ def _text(v) -> str | None:
 
 def write_matchup(conn, m: Matchup) -> int:
     """新增一組 matchup_* 紀錄（spec §5.1、amendment spec §3.3）：12 隊在單一 transaction、不刪舊資料。回傳 run_id。
-    陣容列的 recommended 為「隊伍有建議且當天 ≥ open_from」，bench_gain 只寫在被建議坐板凳的列。"""
+    陣容列的 recommended 為「隊伍有建議且當天 ≥ open_from」，bench_gain 只寫在被建議坐板凳的列；
+    unavailable 的隊類別的 actual／projected 寫 NULL（不留推估值，yahoo score spec §7）。"""
     w = m.week
     with conn.transaction():
         run_id = conn.execute(
@@ -438,7 +439,8 @@ def write_matchup(conn, m: Matchup) -> int:
             cur.executemany(
                 "INSERT INTO projection.matchup_category (run_id, team, category, actual, projected, win_prob) "
                 "VALUES (%s, %s, %s, %s, %s, %s)",
-                [(run_id, t.team, cat, actual, projected, None if t.win_probs is None else float(t.win_probs[i]))
+                [(run_id, t.team, cat, None if t.unavailable_reason else actual,
+                  None if t.unavailable_reason else projected, None if t.win_probs is None else float(t.win_probs[i]))
                  for t in m.teams
                  for i, (cat, actual, projected) in enumerate(zip(CATEGORIES, display(t.actual), display(t.projected)))],
             )

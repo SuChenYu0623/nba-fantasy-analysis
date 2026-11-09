@@ -304,6 +304,9 @@ def test_stale_score_is_unavailable(env):
     assert conn.execute("SELECT count(*) FROM projection.matchup_stream WHERE team IN ('T00', 'T01')").fetchone() == (0,)
     assert conn.execute("SELECT bool_or(recommended) FROM projection.matchup_lineup "
                         "WHERE team IN ('T00', 'T01')").fetchone() == (False,)
+    assert conn.execute("SELECT team, count(*), count(actual), count(projected) FROM projection.matchup_category "
+                        "WHERE team IN ('T00', 'T01') GROUP BY team ORDER BY team").fetchall() == [
+        ("T00", len(CATEGORIES), 0, 0), ("T01", len(CATEGORIES), 0, 0)]
     assert result.written and result.message.endswith(f"T00 vs T01: no advice ({reason})")
     text = weekly.render_summary(result.matchup, pd.Series(dtype=object))
     assert f"T00 今日無建議：{reason}" in text and "本週勝率" not in text and "Streaming" not in text
@@ -325,6 +328,23 @@ def test_old_failure_is_not_the_reason(env):
     fail_score(conn, "昨天的錯誤", datetime.combine(AS_OF, time(0), ET) - timedelta(minutes=1))
     run(env)
     assert team_rows(conn)["T00"][2] == f"找不到涵蓋到 {AS_OF - timedelta(days=1)} 的 Yahoo 比分"
+
+
+def test_failure_followed_by_success_uses_generic_reason(env):
+    # 今天先失敗、後來成功但涵蓋日不符：最新一次不是 failed，原因用通用訊息
+    conn, _ = env
+    clear_scores(conn)
+    fail_score(conn, "Yahoo 對戰頁找不到統計表（頁面可能改版）", datetime.combine(AS_OF, time(1, 30), ET))
+    add_score(conn, coverage_through=AS_OF - timedelta(days=2))
+    run(env)
+    assert team_rows(conn)["T00"][2] == f"找不到涵蓋到 {AS_OF - timedelta(days=1)} 的 Yahoo 比分"
+
+
+def test_blank_error_text_is_not_a_reason(env):
+    conn, _ = env
+    clear_scores(conn)
+    fail_score(conn, "  \n ", datetime.combine(AS_OF, time(1, 30), ET))
+    assert weekly.wh.load_score_failure(conn, datetime.combine(AS_OF, time(0), ET)) is None
 
 
 def test_first_day_of_week_needs_no_score(env):
