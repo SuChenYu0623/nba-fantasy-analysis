@@ -56,3 +56,22 @@ def trim(candidates: list[str], eligibility: dict[str, frozenset[str]],
         options = [[q for q in kept if q != p] for p in reversed(kept)]
         kept = max((o for o in options if len(assign(o, eligibility)) == limit), key=score)
     return assign(kept, eligibility)
+
+
+def bench(slots: dict[str, str], eligibility: dict[str, frozenset[str]],
+          score: Callable[[list[str]], tuple[float, float]], min_gain: float) -> tuple[dict[str, str], float]:
+    """先發已排滿後，貪婪地讓球員坐板凳：每輪移除「移除後 score 最高」的先發，僅在新分數（tuple，W 優先、再比 E）嚴格高於目前時才移除，
+    否則停止；完全同分時移除排在後面的人。最終 W 增量 >= min_gain 才採用（剩下的人以 assign 重新給格子），
+    否則回傳原 slots 與 0.0。回傳（新的先發 → 格子，W 增量）。"""
+    original = list(slots)
+    kept, current = original, score(original) if original else (0.0, 0.0)
+    baseline = current
+    while kept:
+        best = max(([q for q in kept if q != p] for p in reversed(kept)), key=score)
+        if score(best) <= current:
+            break
+        kept, current = best, score(best)
+    gain = current[0] - baseline[0]
+    if kept is original or gain < min_gain:
+        return slots, 0.0
+    return assign(kept, eligibility), gain

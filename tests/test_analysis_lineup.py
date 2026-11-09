@@ -1,3 +1,4 @@
+import pytest
 from analysis import lineup as lu
 
 ALL = "PG,SG,SF,PF,C"
@@ -75,3 +76,48 @@ def test_trim_compares_first_score_then_second():
     assert "w" in placed and "e" in placed and len(placed) == 10
     tie = lu.trim(list(elig), elig, lambda s: (0.0, sum(second[p] for p in s)))
     assert "w" not in tie and "e" in tie
+
+
+BENCH_ELIG = {p: lu.eligible(ALL) for p in ("good", "bad", "a", "b", "c", "d")}
+
+
+def test_bench_removes_player_when_gain_reaches_threshold():
+    score = lambda s: (0.62 if "bad" not in s else 0.60, 0.0)
+    kept, gain = lu.bench({"good": "PG", "bad": "SG"}, BENCH_ELIG, score, 0.01)
+    assert set(kept) == {"good"} and gain == pytest.approx(0.02)
+
+
+def test_bench_keeps_everyone_below_threshold():
+    score = lambda s: (0.605 if "bad" not in s else 0.60, 0.0)
+    slots = {"good": "PG", "bad": "SG"}
+    assert lu.bench(slots, BENCH_ELIG, score, 0.01) == (slots, 0.0)
+
+
+def test_bench_accepts_gain_exactly_at_threshold():
+    # 0.25 可精確表示為浮點數，邊界才有意義
+    score = lambda s: (0.5 if "bad" not in s else 0.25, 0.0)
+    kept, gain = lu.bench({"good": "PG", "bad": "SG"}, BENCH_ELIG, score, 0.25)
+    assert set(kept) == {"good"} and gain == 0.25
+
+
+def test_bench_is_greedy_and_stops_when_no_removal_helps():
+    # 拿掉 a、b 有幫助；拿掉 c、d 會變差，所以停在 {c, d}
+    def score(s):
+        return (0.5 + 0.25 * ("a" not in s) + 0.125 * ("b" not in s) - 0.5 * ("c" not in s) - 0.0625 * ("d" not in s), 0.0)
+    kept, gain = lu.bench({"a": "PG", "b": "SG", "c": "SF", "d": "PF"}, BENCH_ELIG, score, 0.01)
+    assert set(kept) == {"c", "d"} and gain == 0.375
+
+
+def test_bench_ties_on_w_compare_e():
+    # W 相同，只有拿掉 x 會讓 E 變高；min_gain=0 時仍照 tuple 比較拿掉 x
+    elig = {p: lu.eligible(ALL) for p in ("x", "y")}
+    score = lambda s: (0.5, 1.0 if "x" not in s else 0.0)
+    kept, gain = lu.bench({"x": "PG", "y": "SG"}, elig, score, 0.0)
+    assert set(kept) == {"y"} and gain == 0.0
+
+
+def test_bench_complete_tie_removes_later_player_and_empty_is_noop():
+    score = lambda s: (0.25 if len(s) == 2 else 0.0, 0.0)
+    kept, gain = lu.bench({"a": "PG", "b": "SG", "c": "SF"}, BENCH_ELIG, score, 0.01)
+    assert set(kept) == {"a", "b"} and gain == 0.25
+    assert lu.bench({}, BENCH_ELIG, score, 0.01) == ({}, 0.0)
