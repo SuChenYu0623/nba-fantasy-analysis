@@ -171,13 +171,13 @@ def test_rebuild_uses_stored_score(env):
 
 
 def test_baseline_matches_unlocked_run(env):
-    """as_of 當天未鎖定（open_from ＝ as_of）：基準仍與存下的 W 相同。"""
+    """as_of 當天未鎖定（open_from ＝ as_of）：基準仍與存下的 W 相同；簽入的人從 as_of 隔天才算場次。"""
     conn, _ = env
     run(env, now=datetime.combine(AS_OF, time(1), ET))
     assert conn.execute("SELECT open_from FROM projection.matchup_run").fetchone()[0] == AS_OF
     result = swap_options(conn, "p00")
     assert result.win_prob == pytest.approx(stored_w(conn))
-    assert {o.add_games for o in result.options} == {5}  # as_of 當天也算可上場
+    assert {o.add_games for o in result.options} == {4}  # as_of 當天不算
 
 
 def test_old_run_without_open_from_treated_as_next_day(env):
@@ -188,7 +188,8 @@ def test_old_run_without_open_from_treated_as_next_day(env):
     assert swap_options(conn, "p00") == expected
 
 
-def test_swapped_plan_recommends_open_day(env, monkeypatch):
+def test_swapped_plan_open_day_uses_old_roster(env, monkeypatch):
+    """open_from ＝ as_of：as_of 當天以舊名單重排（被丟的人可上、簽入的人不可上），新名單從隔天起。"""
     conn, p = env
     monkeypatch.setattr(weekly.wh, "load_games", lambda c: frame([]))
     league = load_league(p["rosters.csv"], p["league.json"], set(IDS) | {"ghost"})
@@ -199,6 +200,16 @@ def test_swapped_plan_recommends_open_day(env, monkeypatch):
     base = {t: {d: by_value(weekly._candidates(inp, ids, d), inp.rank, inp.eligibility) for d in inp.days}
             for t, ids in inp.teams.items()}
     theirs = weekly._totals(inp, base["T01"])
-    plan = swapped_plan(inp, inp.teams["T00"], base["T00"], theirs, drop="p00", add="f2", team="T00")
-    assert plan[WEEK1[1]] == base["T00"][WEEK1[1]]
-    assert "f2" in plan[AS_OF] and "p00" not in plan[AS_OF]
+    old = weekly.recommend(inp, inp.teams["T00"], base["T00"], theirs, "T00")[0]
+    plan = swapped_plan(inp, inp.teams["T00"], old, theirs, drop="p00", add="f2", team="T00")
+    assert plan[AS_OF] == old[AS_OF] and "f2" not in plan[AS_OF] and "p00" in plan[AS_OF]
+    assert plan[WEEK1[1]] == old[WEEK1[1]]
+    assert "f2" in plan[WEEK1[3]] and "p00" not in plan[WEEK1[3]]
+
+
+def test_missing_stored_score_rows_rejected(env):
+    conn, _ = env
+    run(env)
+    conn.execute("DELETE FROM raw.yahoo_matchup_score WHERE team = 'T01'")
+    with pytest.raises(SwapNotFound, match="missing rows"):
+        swap_options(conn, "p00")

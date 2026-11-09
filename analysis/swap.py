@@ -3,7 +3,7 @@
 以該季最新一次 matchup 執行為基準：週次、as_of、open_from、對手、參數、預測快照日、傷停復出日、Yahoo 比分（依存下的
 score_run_id）取那次存下的值；名單（league.roster）、逐場數據、球員所屬球隊讀當下資料。
 該隊或其對手在那次執行不出建議（unavailable）時不試算。只讀資料庫，不寫入。"""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
 import numpy as np
@@ -33,7 +33,7 @@ class SwapInvalid(ValueError):
 @dataclass(frozen=True)
 class SwapOption:
     add: str
-    add_games: int                   # open_from 起可上場的場次
+    add_games: int                   # as_of 之後可上場的場次
     win_prob: float                  # 換人後本週勝率 W
     expected_wins: float             # 換人後預期勝類數 E
     win_probs: tuple[float, ...]     # 換人後各類勝率，依 CATEGORIES
@@ -57,13 +57,14 @@ class SwapResult:
 
 def swapped_plan(inp: WeekInputs, ids: list[str], base: dict[date, dict[str, str]], theirs: Totals, drop: str,
                  add: str, team: str) -> dict[date, dict[str, str]]:
-    """丟 drop、簽 add 後的建議陣容（spec §3.2、§3.3）：open_from 以前的日子沿用 base；open_from 起先以新名單依價值排，
-    再交給 recommend（以 team 的視角）重排。簽入的人因此從 open_from 才上場（as_of 已鎖定時即 as_of 隔天），
-    被丟的人已發生的數據照算。"""
+    """丟 drop、簽 add 後的建議陣容（spec §3.2、§3.3）：as_of 當天以前（含當天）沿用 base；as_of 隔天起先以新名單依價值排，
+    再交給 recommend（以 team 的視角）重排。簽入的人因此從 as_of + 1 才上場，被丟的人 as_of 當天照算。
+    base 應為舊名單的建議陣容：open_from ＝ as_of（當天未鎖定）時，as_of 當天因此是舊名單重排後的結果。"""
     new_ids = [p for p in ids if p != drop] + [add]
-    start = {d: slots if d < inp.open_from else by_value(_candidates(inp, new_ids, d), inp.rank, inp.eligibility)
+    start = {d: slots if d <= inp.as_of else by_value(_candidates(inp, new_ids, d), inp.rank, inp.eligibility)
              for d, slots in base.items()}
-    return recommend(inp, new_ids, start, theirs, team)[0]
+    return recommend(replace(inp, open_from=max(inp.open_from, inp.as_of + timedelta(days=1))),
+                     new_ids, start, theirs, team)[0]
 
 
 def _probs(inp: WeekInputs, plan: dict[date, dict[str, str]], theirs: Totals,
@@ -92,7 +93,10 @@ def _stored_scores(conn, score_run_id: int, teams: tuple[str, ...]) -> dict[str,
     """那次 matchup 用的 Yahoo 比分（依 score_run_id，不取最新一次）：隊 → STAT_COLUMNS 向量。"""
     rows = conn.execute(f"SELECT team, {', '.join(STAT_COLUMNS)} FROM raw.yahoo_matchup_score "
                         "WHERE run_id = %s AND team = ANY(%s)", (score_run_id, list(teams))).fetchall()
-    return {r[0]: np.array(r[1:], dtype=float) for r in rows}
+    scores = {r[0]: np.array(r[1:], dtype=float) for r in rows}
+    if set(scores) != set(teams):
+        raise SwapNotFound(f"yahoo score run {score_run_id} is missing rows for {sorted(set(teams) - set(scores))}")
+    return scores
 
 
 def swap_options(conn, drop: str, team: str | None = None, season: int | None = None) -> SwapResult:
@@ -129,7 +133,7 @@ def swap_options(conn, drop: str, team: str | None = None, season: int | None = 
     for t in (team, opponent):
         if stored.get(t, (None, None, None))[2] is not None:
             raise SwapUnavailable(stored[t][2])
-    score_run_id = stored[team][1] or stored.get(opponent, (None, None, None))[1]
+    score_run_id = stored[team][1]  # weekly.run 對同一場的兩隊寫同一個 score_run_id
     scores = _stored_scores(conn, score_run_id, (team, opponent)) if score_run_id is not None else {}
     locked_slots = load_locked_slots(conn, league, as_of, open_from)  # 與 weekly.run 相同的判斷；條件不成立時由價值排
     week = LeagueWeek(season, week_num, week_start, week_end, False)  # playoff 不影響計算
@@ -142,16 +146,17 @@ def swap_options(conn, drop: str, team: str | None = None, season: int | None = 
     # 基準與 weekly.compute / team_week 相同：雙方先依價值排，我方再以 recommend 排 open_from 起
     base, theirs_plan = ({d: _base_day(inp, t, inp.teams[t], d) for d in inp.days} for t in (team, opponent))
     theirs = _totals(inp, theirs_plan, opponent)
-    w, e, probs = _probs(inp, recommend(inp, ids, base, theirs, team)[0], theirs, team)
+    plan = recommend(inp, ids, base, theirs, team)[0]
+    w, e, probs = _probs(inp, plan, theirs, team)
 
-    future = [d for d in inp.days if d >= inp.open_from]
+    future = [d for d in inp.days if d > as_of]  # 簽入的人從 as_of 隔天才上場
     options = []
     for f in inp.free_agents:
         if f not in inp.per_game:
             continue
         games = sum(f in inp.scheduled.get(d, ()) and inp.available(f, d) for d in future)
         if games:
-            options.append(SwapOption(f, games, *_probs(inp, swapped_plan(inp, ids, base, theirs, drop, f, team),
+            options.append(SwapOption(f, games, *_probs(inp, swapped_plan(inp, ids, plan, theirs, drop, f, team),
                                                         theirs, team)))
     options.sort(key=lambda o: (o.win_prob, o.expected_wins), reverse=True)
     return SwapResult(season, week_num, week_start, week_end, as_of, team, opponent, drop, w, e, probs, options)
