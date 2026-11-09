@@ -37,5 +37,9 @@
     return { teamId, teamName, players };
   });
 
-  return teams;
+  // 目前選中的日期（頁面不帶 ?date= 時由 Yahoo 決定是哪一天）；href 為 ?date=YYYY-MM-DD
+  const href = document.querySelector('#datenav li.Selected a')?.getAttribute('href') ?? '';
+  const date = href.match(/date=(\d{4}-\d{2}-\d{2})/)?.[1] ?? null;
+
+  return { teams, date };
 })()

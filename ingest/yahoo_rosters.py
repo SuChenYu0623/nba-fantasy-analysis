@@ -3,13 +3,15 @@
 
 import csv
 import io
+import json
+import re
 import subprocess
 import tempfile
 import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import astuple, dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ from analysis.cli import ROOT
 from analysis.league import ROSTER_COLUMNS, SLOTS, LeagueError, load_league
 from ingest.config import Settings
 from ingest.load import finish_run, start_run
+from ingest.yahoo_matchup import MATCHUP_SCRIPT
 
 PROFILE_DIR = ROOT / ".yahoo-profile"
 PARSE_SCRIPT = (Path(__file__).parent / "yahoo_rosters.js").read_text(encoding="utf-8")
@@ -204,6 +207,14 @@ def write_and_commit(root: Path, text: str, now: datetime) -> str:
 
 
 @dataclass
+class YahooFetch:
+    teams: list[dict]
+    roster_date: date | None  # 名單頁當下選中的日期；頁面上找不到為 None
+    matchup: dict | None  # 對戰頁 MATCHUP_SCRIPT 的結果；沒抓（週起始日）或失敗為 None
+    matchup_error: str | None  # 對戰頁失敗時的第一行訊息
+
+
+@dataclass
 class SyncResult:
     status: str  # success / failed
     result: str  # unchanged / committed / written_not_committed，失敗時為 failed
@@ -241,8 +252,34 @@ def _browser_error(exc: Exception, step: str, page) -> RosterSyncError:
     return RosterSyncError(f"Yahoo 抓取失敗：{first}\n步驟：{step}\nURL：{url}")
 
 
-def fetch_rosters(settings: Settings) -> list[dict]:
-    """以持久 profile 開名單頁；被導去登入頁就自動登入一次，再執行 PARSE_SCRIPT 取各隊名單。"""
+def _fetch_matchup(page, rosters_url: str, teams: list[dict], week: int, timeout: Callable[[float], float]):
+    """在同一個 session 開我隊的對戰頁並解析，回傳 (頁面資料, 錯誤訊息第一行)；對戰頁失敗不影響名單。"""
+    from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    my_team = json.loads((ROOT / "league" / "league.json").read_text(encoding="utf-8"))["my_team"]
+    ids = [t["teamId"] for t in teams if t["teamName"] == my_team]
+    if len(ids) != 1:
+        return None, f"Yahoo 名單頁找不到我隊：{my_team}"
+    url = re.sub(r"/startingrosters.*$", f"/matchup?week={week}&mid1={ids[0]}", rosters_url)
+    step = "載入對戰頁"
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=timeout(60_000))
+        if "/matchup" not in page.url:
+            return None, "需要人工登入：請執行 nba sync-rosters --login"
+        step = "等待比分表格"
+        page.wait_for_selector("table.Datatable tbody tr", timeout=timeout(30_000))
+        step = "解析對戰頁"
+        return page.evaluate(MATCHUP_SCRIPT), None
+    except PlaywrightTimeoutError:
+        return None, f"Yahoo 對戰頁載入逾時（步驟：{step}）"
+    except PlaywrightError as exc:
+        return None, _browser_error(exc, step, page).args[0].splitlines()[0]
+
+
+def fetch_rosters(settings: Settings, week: int | None = None) -> YahooFetch:
+    """以持久 profile 開名單頁；被導去登入頁就自動登入一次，再執行 PARSE_SCRIPT 取各隊名單與頁面日期。
+    week 不是 None 時，同一個 session 接著開我隊該週的對戰頁抓累計比分。"""
     from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from playwright.sync_api import sync_playwright
@@ -274,7 +311,11 @@ def fetch_rosters(settings: Settings) -> list[dict]:
             step = "等待名單表格"
             page.wait_for_selector('table[id^="Tst-team-"]', timeout=timeout(30_000))
             step = "解析名單"
-            return page.evaluate(PARSE_SCRIPT)
+            parsed = page.evaluate(PARSE_SCRIPT)
+            matchup, matchup_error = (None, None) if week is None else _fetch_matchup(
+                page, url, parsed["teams"], week, timeout)
+            roster_date = date.fromisoformat(parsed["date"]) if parsed["date"] else None
+            return YahooFetch(parsed["teams"], roster_date, matchup, matchup_error)
         except PlaywrightTimeoutError as exc:
             # 登入步驟逾時多半是卡在驗證碼／確認身分頁；其他步驟逾時是頁面本身沒載入或用完整體預算
             reason = ("需要人工登入：請執行 nba sync-rosters --login" if step == "自動登入"
@@ -322,7 +363,7 @@ def sync(
     conn,
     settings: Settings,
     root: Path,
-    fetch: Callable[[Settings], list[dict]],
+    fetch: Callable[[Settings], YahooFetch],
     catalog: Callable[[Any], list[CatalogPlayer]] = load_catalog,
     now: Callable[[], datetime] = datetime.now,
 ) -> SyncResult:
@@ -331,10 +372,12 @@ def sync(
     url = settings.yahoo_rosters_url
     run_id = start_run(conn, "sync-rosters", {"url": url})
     conn.commit()
-    status, result, players, errors = "failed", "failed", 0, []
+    status, result, players, errors, roster_date = "failed", "failed", 0, [], None
     try:
         known = catalog(conn)
-        rows = match_players(to_rows(fetch(settings)), known, load_aliases(root / "league" / "yahoo_aliases.csv"))
+        fetched = fetch(settings)
+        roster_date = fetched.roster_date
+        rows = match_players(to_rows(fetched.teams), known, load_aliases(root / "league" / "yahoo_aliases.csv"))
         text = render_csv(rows)
         validate_csv(text, root / "league" / "league.json", root / "league" / "schedule.csv",
                      {c.player_id for c in known})
@@ -349,6 +392,6 @@ def sync(
         conn.rollback()
         finish_run(conn, run_id, status, {"players": players},
                    [{"table": "rosters", "key": None, "url": url, "error": e} for e in errors],
-                   {"rosters": {"result": result}})
+                   {"rosters": {"result": result, "roster_date": roster_date.isoformat() if roster_date else None}})
         conn.commit()
     return SyncResult(status, result, players, errors)

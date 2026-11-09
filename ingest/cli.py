@@ -1,6 +1,6 @@
 import subprocess
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import psycopg
@@ -19,8 +19,9 @@ from ingest.config import load_settings
 from ingest.dbt import run_dbt
 from ingest.espn import EspnClient
 from ingest.load import finish_run, start_run
-from ingest.pipeline import RunStats
-from ingest.yahoo_rosters import RosterSyncError, fetch_rosters, interactive_login, sync
+from ingest.pipeline import ET, RunStats
+from ingest.yahoo_matchup import score_week, sync_score
+from ingest.yahoo_rosters import RosterSyncError, YahooFetch, fetch_rosters, interactive_login, sync
 
 ALEMBIC_INI = Path(__file__).resolve().parent.parent / "alembic.ini"
 
@@ -80,9 +81,26 @@ def sync_rosters(
             typer.echo(str(exc))
             raise typer.Exit(1)
         raise typer.Exit(0)
+    now = datetime.now(ET)
+    try:
+        week = score_week(now, ROOT)
+    except (OSError, KeyError, ValueError):
+        week = None  # 設定檔有問題：不開對戰頁，sync_score 會把原因記成比分失敗
+    fetched: list[YahooFetch] = []
+
+    def fetch(s):
+        fetched.append(fetch_rosters(s, week.week if week else None))
+        return fetched[0]
+
     with psycopg.connect(settings.dsn()) as conn:
-        res = sync(conn, settings, ROOT, fetch_rosters)
+        res = sync(conn, settings, ROOT, fetch)
+        # 名單與比分各自成敗：名單頁整個失敗時，比分失敗原因沿用名單頁的錯誤
+        page = fetched[0].matchup if fetched else None
+        page_error = fetched[0].matchup_error if fetched else res.errors[0].splitlines()[0]
+        espn = EspnClient(settings.espn_base_url, core_base_url=settings.espn_core_base_url)
+        score = sync_score(conn, page, page_error, espn, ROOT, now)
     typer.echo(res.result if res.status == "success" else "\n".join(res.errors))
+    typer.echo(f"比分：{score.message}")
     raise typer.Exit(0 if res.status == "success" else 1)
 
 
