@@ -20,6 +20,10 @@ class ScoreRow:
 
 def to_scores(page: dict, week: int, my_team: str, opponent: str) -> list[ScoreRow]:
     """驗證頁面週次與兩隊隊名，回傳 [我隊, 對手]。"""
+    if not page["teams"]:
+        raise ScoreError("Yahoo 對戰頁找不到統計表（頁面可能改版）")
+    if page["week"] is None:
+        raise ScoreError("Yahoo 對戰頁找不到週次（頁面可能改版）")
     if page["week"] != week:
         raise ScoreError(f"Yahoo 對戰頁週次不符：頁面第 {page['week']} 週，預期第 {week} 週")
     names = [t["teamName"] for t in page["teams"]]

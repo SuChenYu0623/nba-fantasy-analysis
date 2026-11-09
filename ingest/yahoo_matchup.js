@@ -15,13 +15,16 @@
   };
 
   const title = document.querySelector('#matchup_selectlist_nav')?.getAttribute('title') ?? '';
-  const week = parseInt(title.replace(/^Week\s+/, ''), 10);
+  const parsedWeek = parseInt(title.replace(/^Week\s+/, ''), 10);
+  const week = Number.isNaN(parsedWeek) ? null : parsedWeek;
 
-  const teams = [...document.querySelectorAll('table.Datatable tbody tr')].map(tr => {
+  const teams = [...document.querySelectorAll('table.Datatable tbody tr')].flatMap(tr => {
     const td = [...tr.querySelectorAll('td')].map(c => c.textContent.trim());
+    // 欄數不足代表頁面改版，略過該列，交給 Python 端報可讀的錯
+    if (td.length < 15) return [];
     const [fgm, fga] = pair(td[1]);
     const [ftm, fta] = pair(td[3]);
-    return {
+    return [{
       teamName: td[0],
       stats: {
         fgm, fga, ftm, fta,
@@ -29,7 +32,7 @@
         pts: num(td[8]), reb: num(td[9]), ast: num(td[10]), stl: num(td[11]),
         blk: num(td[12]), tov: num(td[13]), dd: num(td[14]),
       },
-    };
+    }];
   });
 
   return { week, teams };

@@ -81,3 +81,14 @@ def test_to_scores_rejects(kw, first_line):
     with pytest.raises(ScoreError) as e:
         to_scores(_page(), **args)
     assert str(e.value).splitlines()[0] == first_line
+
+
+@pytest.mark.parametrize("change, first_line", [
+    ({"teams": []}, "Yahoo 對戰頁找不到統計表（頁面可能改版）"),
+    ({"week": None}, "Yahoo 對戰頁找不到週次（頁面可能改版）"),
+    ({"teams": _page()["teams"][:1]}, "Yahoo 對戰頁隊名不符：IU 信徒"),
+])
+def test_to_scores_rejects_malformed_page(change, first_line):
+    with pytest.raises(ScoreError) as e:
+        to_scores({**_page(), **change}, 3, "IU 信徒", "Phil Jackson")
+    assert str(e.value).splitlines()[0] == first_line
