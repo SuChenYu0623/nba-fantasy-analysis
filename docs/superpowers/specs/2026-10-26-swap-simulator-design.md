@@ -5,6 +5,7 @@
 - 修訂對象：
   - `2026-10-04-weekly-matchup-design.md`（D）：§5 結果表、對戰頁
   - `nba-fantasy-api/docs/superpowers/specs/2026-10-03-valuation-api-design.md`：§1「不做任何計算」
+- 2026-11-09 補註：Yahoo 比分上線後（見 `2026-11-09-yahoo-matchup-score-design.md`），試算沿用該次執行的 `open_from` 與存下的 Yahoo 比分；該場對戰沒有建議時拋 `SwapUnavailable`（`SwapNotFound` 的子類別）；as_of 當天未鎖定（open_from ＝ as_of）時，as_of 當天以舊名單重排，新簽球員仍從 as_of + 1 起上場。下文「as_of 當天以前沿用舊名單」的敘述以此為準。
 - 範圍：三個 repo，依序實作 analysis → API → web
 
 ## 1. 動機

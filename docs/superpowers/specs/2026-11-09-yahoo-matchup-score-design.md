@@ -1,7 +1,7 @@
 # 當週真實比分與坐板凳建議 — 設計文件
 
 - 日期：2026-11-09
-- 狀態：草稿（待使用者核准）
+- 狀態：analysis 已實作；API／web 待做
 - 修訂對象：`2026-10-04-weekly-matchup-design.md`（D）的「已發生數據」來源與每日先發建議；`2026-10-04-matchup-win-probability-design.md` 的 trim 規則（amendment §3.2）
 - 範圍：analysis（抓取、儲存、模型）、API（多回傳的欄位）、web（對戰頁的顯示）
 
