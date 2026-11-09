@@ -83,12 +83,6 @@ def score_plan(now: datetime, root: Path) -> ScorePlan | None:
     return None if opponent is None else ScorePlan(week, my_team, opponent)
 
 
-def score_week(now: datetime, root: Path) -> LeagueWeek | None:
-    """需要抓比分的那一週；None 表示這次不需要，呼叫端不必開對戰頁。"""
-    plan = score_plan(now, root)
-    return None if plan is None else plan.week
-
-
 @dataclass
 class ScoreResult:
     status: str  # success / skipped / failed
