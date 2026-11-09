@@ -1,10 +1,11 @@
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
 
-from analysis.calendar import CalendarError, LeagueWeek, load_matchups, load_weeks, opponents, target_week
+from analysis.calendar import CalendarError, LeagueWeek, load_matchups, load_weeks, open_from, opponents, target_week
 
 LEAGUE_DIR = Path(__file__).resolve().parent.parent / "league"
 WEEKS = ["2027,1,2026-10-19,2026-10-25,false", "2027,2,2026-10-26,2026-11-08,false", "2027,3,2026-11-09,2026-11-15,true"]
@@ -92,3 +93,26 @@ def test_repo_calendar_files_are_valid():
     assert len(weeks) == 22 and weeks["playoff"].tolist() == [False] * 19 + [True] * 3
     assert [w.week for w in weeks.itertuples() if (w.end - w.start).days == 13] == [7, 17]
     assert len(matchups) == 114 and sorted(matchups["week"].unique()) == list(range(1, 20))
+
+
+TPE = ZoneInfo("Asia/Taipei")
+
+
+def test_open_from_before_lock_is_as_of():
+    # 台北 11/9 14:30 ＝ 美東 11/9 01:30，美國 11/9 的陣容在台北 11/9 16:00 才鎖
+    assert open_from(datetime(2026, 11, 9, 14, 30, tzinfo=TPE), date(2026, 11, 9)) == date(2026, 11, 9)
+
+
+def test_open_from_after_lock_is_next_day():
+    assert open_from(datetime(2026, 11, 9, 19, 0, tzinfo=TPE), date(2026, 11, 9)) == date(2026, 11, 10)
+
+
+def test_open_from_follows_daylight_saving():
+    # 夏令時間太平洋午夜 ＝ 台北 15:00
+    assert open_from(datetime(2026, 10, 28, 14, 59, tzinfo=TPE), date(2026, 10, 28)) == date(2026, 10, 28)
+    assert open_from(datetime(2026, 10, 28, 15, 0, tzinfo=TPE), date(2026, 10, 28)) == date(2026, 10, 29)
+
+
+def test_open_from_rejects_naive_now():
+    with pytest.raises(ValueError):
+        open_from(datetime(2026, 11, 9, 14, 30), date(2026, 11, 9))

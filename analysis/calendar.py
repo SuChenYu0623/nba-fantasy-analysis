@@ -1,12 +1,15 @@
 """聯盟週曆與對戰賽程（D spec §3.1、§3.2）：人工維護的 league/weeks.csv 與 league/schedule.csv。"""
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 WEEK_COLUMNS = ["season", "week", "start", "end", "playoff"]
 MATCHUP_COLUMNS = ["season", "week", "team_a", "team_b"]
+# Yahoo 以太平洋時間午夜鎖定當天陣容
+LOCK_TZ = ZoneInfo("America/Los_Angeles")
 
 
 class CalendarError(ValueError):
@@ -129,3 +132,10 @@ def opponents(matchups: pd.DataFrame, season: int, week: int) -> dict[str, str]:
     """該週每隊的對手；沒有對戰列的隊不在結果內（spec §4.6）。"""
     m = matchups[(matchups["season"] == season) & (matchups["week"] == week)]
     return dict(zip(m["team_a"], m["team_b"])) | dict(zip(m["team_b"], m["team_a"]))
+
+
+def open_from(now: datetime, as_of: date) -> date:
+    """還能調整的第一個比賽日：as_of 當天的陣容已鎖就從隔天起算。"""
+    if now.tzinfo is None:
+        raise ValueError("now 必須帶時區")
+    return as_of if now < datetime.combine(as_of, time(0), LOCK_TZ) else as_of + timedelta(days=1)

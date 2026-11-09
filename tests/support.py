@@ -15,6 +15,7 @@ RAW_TABLES = (
     "espn_injuries",
     "espn_news",
     "espn_athlete",
+    "yahoo_matchup_score",
     "ingest_run",
 )
 

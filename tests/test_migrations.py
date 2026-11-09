@@ -87,6 +87,7 @@ def test_matchup_tables(conn):
         ("matchup_lineup", "run_id", "bigint", "NO"), ("matchup_lineup", "team", "text", "NO"),
         ("matchup_lineup", "game_date", "date", "NO"), ("matchup_lineup", "player_id", "text", "NO"),
         ("matchup_lineup", "slot", "text", "NO"), ("matchup_lineup", "recommended", "boolean", "NO"),
+        ("matchup_lineup", "bench_gain", "double precision", "YES"),
         ("matchup_out", "run_id", "bigint", "NO"), ("matchup_out", "player_id", "text", "NO"),
         ("matchup_out", "return_date", "date", "NO"),
         ("matchup_run", "id", "bigint", "NO"), ("matchup_run", "season", "integer", "NO"),
@@ -96,6 +97,7 @@ def test_matchup_tables(conn):
         ("matchup_run", "my_team", "text", "NO"), ("matchup_run", "variance_scale", "double precision", "NO"),
         ("matchup_run", "rosters_dirty", "boolean", "NO"), ("matchup_run", "week_spread", "double precision", "YES"),
         ("matchup_run", "method", "text", "YES"), ("matchup_run", "projection_as_of", "date", "YES"),
+        ("matchup_run", "open_from", "date", "YES"),
         ("matchup_stream", "run_id", "bigint", "NO"), ("matchup_stream", "team", "text", "NO"),
         ("matchup_stream", "rank", "integer", "NO"), ("matchup_stream", "add_id", "text", "NO"),
         ("matchup_stream", "drop_id", "text", "NO"), ("matchup_stream", "add_games", "integer", "NO"),
@@ -105,6 +107,7 @@ def test_matchup_tables(conn):
         ("matchup_team", "opponent", "text", "YES"), ("matchup_team", "expected_wins", "double precision", "YES"),
         ("matchup_team", "games_played", "integer", "NO"), ("matchup_team", "games_remaining", "integer", "NO"),
         ("matchup_team", "win_prob_week", "double precision", "YES"),
+        ("matchup_team", "score_run_id", "bigint", "YES"), ("matchup_team", "unavailable_reason", "text", "YES"),
     ]
 
 
@@ -182,5 +185,21 @@ def test_0009_keeps_main_rows_and_allows_win_win(conn, settings, test_db):
     command.downgrade(cfg, "0008")
     try:
         assert conn.execute("SELECT kind FROM projection.moves_trade").fetchall() == [("main",)]
+    finally:
+        command.upgrade(cfg, "head")
+
+
+def test_0011_adds_matchup_score_schema_and_downgrades(conn, settings, test_db):
+    cols = """SELECT table_schema || '.' || table_name || '.' || column_name FROM information_schema.columns
+              WHERE (table_schema, table_name, column_name) IN (
+                ('projection', 'matchup_run', 'open_from'), ('projection', 'matchup_team', 'score_run_id'),
+                ('projection', 'matchup_team', 'unavailable_reason'), ('projection', 'matchup_lineup', 'bench_gain'),
+                ('raw', 'yahoo_matchup_score', 'coverage_through'))"""
+    assert len(conn.execute(cols).fetchall()) == 5
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.set_main_option("sqlalchemy.url", settings.sqlalchemy_url(test_db))
+    command.downgrade(cfg, "0010")
+    try:
+        assert conn.execute(cols).fetchall() == []
     finally:
         command.upgrade(cfg, "head")
