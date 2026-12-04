@@ -2,44 +2,44 @@ team,player_id,name,yahoo_positions,slot
 行天宮Brad Stevens,4395712,Andrew Nembhard,"PG,SG",PG
 行天宮Brad Stevens,4903027,Cedric Coward,"SG,SF",SG
 行天宮Brad Stevens,4431678,Tyrese Maxey,PG,G
-行天宮Brad Stevens,4433134,Scottie Barnes,"SF,PF,C",SF
+行天宮Brad Stevens,5081727,Sidy Cissoko,"SF,PF",SF
 行天宮Brad Stevens,4066383,Miles Bridges,PF,PF
 行天宮Brad Stevens,3934719,OG Anunoby,"SF,PF",F
 行天宮Brad Stevens,4397424,Neemias Queta,C,C
 行天宮Brad Stevens,4432194,Day'Ron Sharpe,C,C
 行天宮Brad Stevens,5093267,Collin Murray-Boyles,"PF,C",Util
 行天宮Brad Stevens,4683778,Jared McCain,"PG,SG",Util
-行天宮Brad Stevens,3135045,Grayson Allen,"SG,SF",BN
 行天宮Brad Stevens,4432165,Jalen Suggs,"PG,SG",BN
 行天宮Brad Stevens,5107199,Daniss Jenkins,"PG,SG",BN
-行天宮Brad Stevens,4600663,Zach Edey,C,IL
+行天宮Brad Stevens,4600663,Zach Edey,C,BN
+行天宮Brad Stevens,4433134,Scottie Barnes,"SF,PF,C",IL
 行天宮Brad Stevens,4432166,Cade Cunningham,"PG,SG",IL
 Evan,4395724,Immanuel Quickley,"PG,SG",PG
 Evan,4591725,Ryan Rollins,"PG,SG",SG
 Evan,4066259,De'Aaron Fox,PG,G
-Evan,3147657,Mikal Bridges,"SF,PF",SF
-Evan,4433287,Brandon Miller,"SF,PF",PF
+Evan,5142718,AJ Dybantsa,SF,SF
+Evan,4711294,Matas Buzelis,"SF,PF",PF
 Evan,4066320,Desmond Bane,"SG,SF",F
-Evan,3149673,Pascal Siakam,"PF,C",C
 Evan,3908845,John Collins,"PF,C",C
+Evan,4066261,Bam Adebayo,"PF,C",C
 Evan,4683021,Deni Avdija,"SG,SF,PF",Util
 Evan,4433247,Jonathan Kuminga,"SF,PF",Util
-Evan,4711294,Matas Buzelis,"SF,PF",BN
-Evan,5142718,AJ Dybantsa,SF,BN
-Evan,4066261,Bam Adebayo,"PF,C",BN
+Evan,3147657,Mikal Bridges,"SF,PF",BN
+Evan,4433287,Brandon Miller,"SF,PF",BN
+Evan,3149673,Pascal Siakam,"PF,C",BN
 Evan,4594268,Anthony Edwards,"PG,SG",IL
-Ninego's Choice Team,4396907,Darius Garland,PG,PG
+Ninego's Choice Team,4683678,Scoot Henderson,PG,PG
 Ninego's Choice Team,4433083,Cam Spencer,"PG,SG",SG
 Ninego's Choice Team,5101761,Mikel Brown Jr.,PG,G
-Ninego's Choice Team,4594327,Keegan Murray,"SF,PF",SF
+Ninego's Choice Team,4576087,Peyton Watson,"SF,PF",SF
 Ninego's Choice Team,4251,Paul George,"SF,PF",PF
 Ninego's Choice Team,4066457,Austin Reaves,"PG,SG,SF",F
 Ninego's Choice Team,3134908,Jakob Poeltl,C,C
 Ninego's Choice Team,3112335,Nikola Jokić,C,C
 Ninego's Choice Team,4395651,Coby White,"PG,SG",Util
 Ninego's Choice Team,4432847,Terrence Shannon Jr.,"SG,SF",Util
-Ninego's Choice Team,4683678,Scoot Henderson,PG,BN
-Ninego's Choice Team,4576087,Peyton Watson,"SF,PF",BN
+Ninego's Choice Team,4396907,Darius Garland,PG,BN
+Ninego's Choice Team,4594327,Keegan Murray,"SF,PF",BN
 Ninego's Choice Team,4431679,Precious Achiuwa,"PF,C",BN
 Ninego's Choice Team,4066336,Lauri Markkanen,"SF,PF",IL
 Ninego's Choice Team,3907497,Dejounte Murray,"PG,SG",IL
@@ -58,34 +58,34 @@ Phil Jackson,4066354,Payton Pritchard,PG,BN
 Phil Jackson,4432158,Evan Mobley,"PF,C",BN
 Phil Jackson,4433255,Chet Holmgren,"PF,C",IL
 Phil Jackson,6450,Kawhi Leonard,"SG,SF,PF",IL
-Sam Presstits,5142620,Darius Acuff Jr.,PG,PG
-Sam Presstits,4395630,Devin Vassell,"SG,SF",SG
+Sam Presstits,4871145,Josh Giddey,"PG,SG",PG
+Sam Presstits,3908809,Donovan Mitchell,"PG,SG",SG
 Sam Presstits,2991139,Kris Dunn,"PG,SG",G
 Sam Presstits,4437244,Jalen Green,"SG,SF",SF
-Sam Presstits,1966,LeBron James,"SF,PF",PF
+Sam Presstits,4397189,Jalen Smith,"PF,C",PF
 Sam Presstits,4396971,Naz Reid,"PF,C",F
 Sam Presstits,4277847,Wendell Carter Jr.,C,C
 Sam Presstits,4869780,Derik Queen,"PF,C",C
 Sam Presstits,5149077,Kingston Flemings,PG,Util
 Sam Presstits,5041939,Cooper Flagg,"SG,SF,PF",Util
-Sam Presstits,4871145,Josh Giddey,"PG,SG",BN
-Sam Presstits,4397189,Jalen Smith,"PF,C",BN
-Sam Presstits,3908809,Donovan Mitchell,"PG,SG",BN
+Sam Presstits,5142620,Darius Acuff Jr.,PG,BN
+Sam Presstits,4395630,Devin Vassell,"SG,SF",BN
+Sam Presstits,1966,LeBron James,"SF,PF",BN
 Sam Presstits,3917376,Jaylen Brown,"SG,SF,PF",IL
 Sam Presstits,5041935,Cameron Boozer,"PF,C",IL
 T-rex,4397002,Ayo Dosunmu,"PG,SG",PG
-T-rex,4900671,Ajay Mitchell,"PG,SG,SF",SG
+T-rex,5174563,Kyshawn George,"SG,SF,PF",SG
 T-rex,4278073,Shai Gilgeous-Alexander,PG,G
 T-rex,4712849,Anthony Black,"PG,SG,SF",SF
 T-rex,3138196,Cameron Johnson,"SF,PF",PF
 T-rex,4278078,P.J. Washington,"PF,C",F
-T-rex,5107173,Danny Wolf,"PF,C",C
 T-rex,3032977,Giannis Antetokounmpo,"PF,C",C
+T-rex,6583,Anthony Davis,"PF,C",C
 T-rex,4397014,Quentin Grimes,"SG,SF",Util
 T-rex,2991230,Fred VanVleet,PG,Util
-T-rex,5174563,Kyshawn George,"SG,SF,PF",BN
+T-rex,4900671,Ajay Mitchell,"PG,SG,SF",BN
+T-rex,5107173,Danny Wolf,"PF,C",BN
 T-rex,4433192,Tari Eason,"SG,SF,PF",BN
-T-rex,6583,Anthony Davis,"PF,C",BN
 T-rex,6430,Jimmy Butler III,"SF,PF",IL
 T-rex,4683747,Jaylon Tyson,"SG,SF,PF",IL
 The Beautiful Game's Team,4592492,Bones Hyland,"PG,SG",PG
@@ -95,12 +95,12 @@ The Beautiful Game's Team,3062679,Josh Hart,"SG,SF",SF
 The Beautiful Game's Team,4065648,Jayson Tatum,"SF,PF",PF
 The Beautiful Game's Team,4278104,Michael Porter Jr.,"SF,PF",F
 The Beautiful Game's Team,4395628,Zion Williamson,"PF,C",C
-The Beautiful Game's Team,4898371,Maxime Raynaud,C,C
+The Beautiful Game's Team,5160992,Alex Sarr,C,C
 The Beautiful Game's Team,3136193,Devin Booker,"PG,SG",Util
 The Beautiful Game's Team,4845367,Stephon Castle,"PG,SG",Util
 The Beautiful Game's Team,3202,Kevin Durant,"SG,SF,PF",BN
 The Beautiful Game's Team,4397886,Charles Bassey,C,BN
-The Beautiful Game's Team,5160992,Alex Sarr,C,BN
+The Beautiful Game's Team,4898371,Maxime Raynaud,C,BN
 The Beautiful Game's Team,4432573,Paolo Banchero,PF,IL
 The Beautiful Game's Team,3133628,Myles Turner,C,IL
 反潮流外線隊（實缺全能小前鋒）,4709138,Brandin Podziemski,"PG,SG",PG
@@ -118,62 +118,62 @@ The Beautiful Game's Team,3133628,Myles Turner,C,IL
 反潮流外線隊（實缺全能小前鋒）,5104157,Victor Wembanyama,C,BN
 反潮流外線隊（實缺全能小前鋒）,4701232,Mark Williams,C,IL
 反潮流外線隊（實缺全能小前鋒）,2490149,CJ McCollum,"PG,SG",IL
-Supernova,3936299,Jamal Murray,PG,PG
-Supernova,4396993,Tyrese Haliburton,"PG,SG",SG
-Supernova,5144091,Jeremiah Fears,"PG,SG",G
-Supernova,4869342,Dyson Daniels,"SG,SF",SF
-Supernova,4432848,Jaime Jaquez Jr.,"SG,SF,PF",PF
-Supernova,4594326,Kris Murray,"SG,SF",F
-Supernova,4431680,Onyeka Okongwu,C,C
-Supernova,4433249,Moussa Diabaté,C,C
-Supernova,5105623,Kel'el Ware,C,Util
+Supernova,4278053,Davion Mitchell,PG,PG
+Supernova,4395626,Tre Jones,"PG,SG",SG
+Supernova,6606,Damian Lillard,PG,G
+Supernova,5105565,Donovan Clingan,C,C
+Supernova,4869342,Dyson Daniels,"SG,SF",BN
+Supernova,4432848,Jaime Jaquez Jr.,"SG,SF,PF",BN
+Supernova,4431680,Onyeka Okongwu,C,BN
+Supernova,5105623,Kel'el Ware,C,BN
+Supernova,5144091,Jeremiah Fears,"PG,SG",BN
+Supernova,4433249,Moussa Diabaté,C,BN
+Supernova,3936299,Jamal Murray,PG,BN
 Supernova,5175737,Yaxel Lendeborg,"SF,PF",BN
-Supernova,4278053,Davion Mitchell,PG,BN
 Supernova,4684740,Amen Thompson,"PG,SG,SF",BN
-Supernova,5105565,Donovan Clingan,C,BN
-Supernova,6606,Damian Lillard,PG,IL
+Supernova,4396993,Tyrese Haliburton,"PG,SG",IL
 Supernova,5095151,Caleb Wilson,PF,IL
-玉蘭花,3934672,Jalen Brunson,PG,PG
-玉蘭花,3157465,Duncan Robinson,"SG,SF",SG
-玉蘭花,5037871,Dylan Harper,"PG,SG,SF",G
-玉蘭花,4397020,Luguentz Dort,"SG,SF",SF
+玉蘭花,5037871,Dylan Harper,"PG,SG,SF",PG
+玉蘭花,4397020,Luguentz Dort,"SG,SF",SG
+玉蘭花,4277905,Trae Young,PG,G
+玉蘭花,2595516,Norman Powell,"SG,SF",SF
 玉蘭花,3064290,Aaron Gordon,"PF,C",PF
 玉蘭花,4684742,Ausar Thompson,"SG,SF,PF",F
-玉蘭花,3155942,Domantas Sabonis,"PF,C",C
+玉蘭花,3133626,Kenrich Williams,"PF,C",C
 玉蘭花,4017837,Ivica Zubac,C,C
 玉蘭花,4601023,Oso Ighodaro,C,Util
 玉蘭花,3064514,Julius Randle,PF,Util
-玉蘭花,3133626,Kenrich Williams,"PF,C",BN
-玉蘭花,4277905,Trae Young,PG,BN
-玉蘭花,2595516,Norman Powell,"SG,SF",BN
+玉蘭花,3934672,Jalen Brunson,PG,BN
+玉蘭花,3157465,Duncan Robinson,"SG,SF",BN
+玉蘭花,3155942,Domantas Sabonis,"PF,C",BN
 玉蘭花,4277961,Jaren Jackson Jr.,"PF,C",IL
 玉蘭花,5061575,Kon Knueppel,"SG,SF",IL
 瓜哥說了算,4065733,Ty Jerome,"PG,SG",PG
-瓜哥說了算,4395702,Isaiah Joe,"SG,SF",SG
-瓜哥說了算,4397140,Kevin Porter Jr.,"PG,SG",G
+瓜哥說了算,3992,James Harden,"PG,SG",SG
+瓜哥說了算,4433627,Keyonte George,"PG,SG",G
 瓜哥說了算,4701230,Jalen Johnson,"SF,PF",SF
 瓜哥說了算,3133603,Kelly Oubre Jr.,"SF,PF",PF
-瓜哥說了算,4997526,Ousmane Dieng,"SF,PF",F
+瓜哥說了算,6475,Klay Thompson,"SG,SF",F
 瓜哥說了算,3102530,Jusuf Nurkić,C,C
-瓜哥說了算,4433136,Walker Kessler,C,C
-瓜哥說了算,4433627,Keyonte George,"PG,SG",Util
-瓜哥說了算,4278067,Nic Claxton,C,Util
-瓜哥說了算,6475,Klay Thompson,"SG,SF",BN
+瓜哥說了算,4278067,Nic Claxton,C,C
+瓜哥說了算,4395702,Isaiah Joe,"SG,SF",Util
+瓜哥說了算,4870562,Dominick Barlow,"PF,C",Util
+瓜哥說了算,4433136,Walker Kessler,C,BN
+瓜哥說了算,4997526,Ousmane Dieng,"SF,PF",BN
 瓜哥說了算,4432639,Jabari Smith Jr.,"PF,C",BN
-瓜哥說了算,3992,James Harden,"PG,SG",IL
 瓜哥說了算,4395625,RJ Barrett,"SG,SF,PF",IL
-IU 信徒,5124612,VJ Edgecombe,"PG,SG",PG
-IU 信徒,4277956,Jordan Poole,"PG,SG",SG
-IU 信徒,4432816,LaMelo Ball,PG,G
-IU 信徒,4592479,Julian Champagnie,"SF,PF",SF
-IU 信徒,3136195,Karl-Anthony Towns,"PF,C",PF
-IU 信徒,3059319,Andrew Wiggins,"SG,SF,PF",F
-IU 信徒,4222252,Isaiah Hartenstein,C,C
+IU 信徒,4279888,Ja Morant,PG,PG
+IU 信徒,3995,Jrue Holiday,"PG,SG",SG
+IU 信徒,3059319,Andrew Wiggins,"SG,SF,PF",G
+IU 信徒,4873138,Ace Bailey,"SF,PF",SF
+IU 信徒,4431736,Toumani Camara,"SF,PF",PF
+IU 信徒,3136195,Karl-Anthony Towns,"PF,C",F
 IU 信徒,4433621,Jalen Duren,C,C
-IU 信徒,4431736,Toumani Camara,"SF,PF",Util
-IU 信徒,4279888,Ja Morant,PG,Util
-IU 信徒,4873138,Ace Bailey,"SF,PF",BN
-IU 信徒,3995,Jrue Holiday,"PG,SG",BN
+IU 信徒,4397077,Jaxson Hayes,C,C
+IU 信徒,5124612,VJ Edgecombe,"PG,SG",Util
+IU 信徒,4592479,Julian Champagnie,"SF,PF",Util
+IU 信徒,4222252,Isaiah Hartenstein,C,BN
 IU 信徒,4871144,Alperen Şengün,"PF,C",BN
-IU 信徒,3064440,Zach LaVine,"PG,SG,SF",IL
+IU 信徒,4432816,LaMelo Ball,PG,BN
 IU 信徒,3975,Stephen Curry,PG,IL
+IU 信徒,3064440,Zach LaVine,"PG,SG,SF",IL
