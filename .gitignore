@@ -12,3 +12,4 @@ warehouse/dbt_packages/
 warehouse/.user.yml
 logs/
 .yahoo-profile/
+.DS_Store
